@@ -1,0 +1,126 @@
+package com.interviewai.controller;
+
+import com.interviewai.annotation.RateLimit;
+import com.interviewai.common.Result;
+import com.interviewai.dto.request.AnswerSubmitRequest;
+import com.interviewai.dto.request.InterviewStartRequest;
+import com.interviewai.dto.response.AnswerResultResponse;
+import com.interviewai.dto.response.InterviewStartResponse;
+import com.interviewai.service.AiService;
+import com.interviewai.service.InterviewService;
+import com.interviewai.vo.InterviewDetailVO;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.*;
+
+import javax.annotation.Resource;
+import javax.servlet.http.HttpServletRequest;
+import java.util.Map;
+
+/**
+ * 面试控制器 — 模拟面试的核心 API
+ */
+@Slf4j
+@RestController
+@RequestMapping("/api/interview")
+@Tag(name = "面试模块", description = "AI 模拟面试：创建面试、作答、评分、报告")
+public class InterviewController {
+
+    @Resource
+    private InterviewService interviewService;
+
+    @Resource
+    private AiService aiService;
+
+    // ========== 1. 创建面试（AI 出题） ==========
+
+    @PostMapping("/start")
+    @Operation(summary = "开始面试", description = "提交 JD + 简历 + 配置，AI 生成个性化面试题")
+    @RateLimit(key = "interview_start", count = 10, time = 1, message = "今日面试次数已达上限(10次/天)，请明天再试")
+    public Result<InterviewStartResponse> startInterview(
+            HttpServletRequest request,
+            @Validated @RequestBody InterviewStartRequest req) {
+        Long userId = (Long) request.getAttribute("userId");
+        InterviewStartResponse response = interviewService.startInterview(userId, req);
+        return Result.success("AI 已生成 " + response.getQuestions().size() + " 道面试题", response);
+    }
+
+    // ========== 2. 提交回答（AI 评分） ==========
+
+    @PostMapping("/{recordId}/questions/{questionId}/answer")
+    @Operation(summary = "提交回答", description = "提交某道题的回答，AI 评分并给出反馈")
+    @RateLimit(key = "answer_submit", count = 30, time = 1, message = "答题频率过高，请稍后再试")
+    public Result<AnswerResultResponse> submitAnswer(
+            HttpServletRequest request,
+            @Parameter(description = "面试记录ID") @PathVariable Long recordId,
+            @Parameter(description = "题目ID") @PathVariable Long questionId,
+            @Validated @RequestBody AnswerSubmitRequest req) {
+        Long userId = (Long) request.getAttribute("userId");
+        AnswerResultResponse response = interviewService.submitAnswer(
+                userId, recordId, questionId, req.getAnswer());
+        return Result.success(response);
+    }
+
+    // ========== 3. 结束面试（AI 生成报告） ==========
+
+    @PostMapping("/{recordId}/finish")
+    @Operation(summary = "结束面试", description = "结束当前面试，AI 生成完整评估报告")
+    public Result<Map<String, Object>> finishInterview(
+            HttpServletRequest request,
+            @Parameter(description = "面试记录ID") @PathVariable Long recordId) {
+        Long userId = (Long) request.getAttribute("userId");
+        String report = interviewService.finishInterview(userId, recordId);
+        return Result.success(Map.of("report", report, "message", "面试报告已生成"));
+    }
+
+    // ========== 4. 查看面试详情 ==========
+
+    @GetMapping("/{recordId}")
+    @Operation(summary = "面试详情", description = "查看某次面试的完整信息（含所有题目和回答）")
+    public Result<InterviewDetailVO> getDetail(
+            HttpServletRequest request,
+            @Parameter(description = "面试记录ID") @PathVariable Long recordId) {
+        Long userId = (Long) request.getAttribute("userId");
+        InterviewDetailVO detail = interviewService.getInterviewDetail(userId, recordId);
+        return Result.success(detail);
+    }
+
+    // ========== 5. 面试历史 ==========
+
+    @GetMapping("/history")
+    @Operation(summary = "面试历史", description = "分页查询当前用户的面试记录列表")
+    public Result<Object> getHistory(
+            HttpServletRequest request,
+            @Parameter(description = "页码") @RequestParam(defaultValue = "1") int page,
+            @Parameter(description = "每页大小") @RequestParam(defaultValue = "10") int size) {
+        Long userId = (Long) request.getAttribute("userId");
+        return Result.success(interviewService.getHistory(userId, page, size));
+    }
+
+    // ========== 6. 删除面试记录 ==========
+
+    @DeleteMapping("/{recordId}")
+    @Operation(summary = "删除面试记录", description = "删除指定面试记录及其所有题目")
+    public Result<Void> deleteInterview(
+            HttpServletRequest request,
+            @Parameter(description = "面试记录ID") @PathVariable Long recordId) {
+        Long userId = (Long) request.getAttribute("userId");
+        interviewService.deleteInterview(userId, recordId);
+        return Result.success("删除成功", null);
+    }
+
+    // ========== 7. AI 生成模拟 JD（增强功能） ==========
+
+    @GetMapping("/jd-search")
+    @Operation(summary = "AI 生成模拟JD", description = "输入公司+岗位，AI 根据公开知识生成一份模拟岗位JD")
+    public Result<Map<String, String>> jdSearch(
+            @Parameter(description = "公司名") @RequestParam String company,
+            @Parameter(description = "岗位") @RequestParam String position,
+            @Parameter(description = "实习类型") @RequestParam(defaultValue = "DAILY_INTERN") String jobType) {
+        String jd = aiService.generateJd(company, position, jobType);
+        return Result.success(Map.of("jd", jd));
+    }
+}

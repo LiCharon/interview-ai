@@ -1,0 +1,297 @@
+<template>
+  <div class="room-page">
+    <!-- 顶栏 -->
+    <div class="room-header">
+      <div class="header-left">
+        <el-button text @click="handleBack">
+          <el-icon><ArrowLeft /></el-icon>返回
+        </el-button>
+        <span class="question-progress">
+          第 {{ currentIndex + 1 }} / {{ questions.length }} 题
+        </span>
+      </div>
+      <div class="header-center">
+        <span class="interview-info">{{ detail.position }}
+          <template v-if="detail.company"> · {{ detail.company }}</template>
+        </span>
+      </div>
+      <div class="header-right">
+        <el-button v-if="allAnswered && detail.status === 'IN_PROGRESS'"
+                   type="success" @click="handleFinish">
+          结束面试，生成报告
+        </el-button>
+      </div>
+    </div>
+
+    <!-- 主体 -->
+    <div class="room-body" v-if="currentQuestion">
+      <!-- 题目区 -->
+      <div class="question-area card">
+        <el-tag size="small" :type="typeTagColor(currentQuestion.type)" style="margin-bottom:12px">
+          {{ typeLabel(currentQuestion.type) }}
+        </el-tag>
+        <div class="question-text">{{ currentQuestion.question }}</div>
+      </div>
+
+      <!-- 回答区 -->
+      <div class="answer-area card" v-if="!currentQuestion.userAnswer">
+        <h4>你的回答</h4>
+        <el-input v-model="myAnswer" type="textarea" :rows="8"
+                  placeholder="在此输入你的回答..."
+                  :disabled="submitting" />
+        <div class="answer-actions">
+          <el-button type="primary" size="large" :loading="submitting"
+                     :disabled="!myAnswer.trim()" @click="handleSubmit">
+            {{ submitting ? 'AI 评分中...' : '提交回答' }}
+          </el-button>
+        </div>
+      </div>
+
+      <!-- 已答：AI反馈 -->
+      <div class="feedback-area card" v-else>
+        <h4>
+          AI 评分与反馈
+          <span :class="scoreClass(currentQuestion.score)">{{ currentQuestion.score }} 分</span>
+        </h4>
+
+        <!-- 分数条 -->
+        <div class="score-bars" v-if="currentQuestion.scoreBreakdown">
+          <div class="score-item">
+            <span>正确性</span>
+            <el-progress :percentage="breakdown.correctness" :color="barColor(breakdown.correctness)"
+                         :stroke-width="8" style="flex:1;margin:0 12px" />
+            <span>{{ breakdown.correctness }}/40</span>
+          </div>
+          <div class="score-item">
+            <span>深度</span>
+            <el-progress :percentage="breakdown.depth" :color="barColor(breakdown.depth)"
+                         :stroke-width="8" style="flex:1;margin:0 12px" />
+            <span>{{ breakdown.depth }}/30</span>
+          </div>
+          <div class="score-item">
+            <span>表达</span>
+            <el-progress :percentage="breakdown.expression" :color="barColor(breakdown.expression)"
+                         :stroke-width="8" style="flex:1;margin:0 12px" />
+            <span>{{ breakdown.expression }}/30</span>
+          </div>
+        </div>
+
+        <!-- AI 文字反馈 -->
+        <div class="ai-content" style="margin-top:16px">{{ currentQuestion.feedback }}</div>
+
+        <!-- 补充知识点 -->
+        <el-collapse v-if="currentQuestion.supplement" style="margin-top:12px">
+          <el-collapse-item title="📚 补充知识点">
+            <div class="ai-content">{{ currentQuestion.supplement }}</div>
+          </el-collapse-item>
+        </el-collapse>
+
+        <!-- AI追问 -->
+        <el-alert v-if="currentQuestion.followUpQuestion"
+                  :title="currentQuestion.followUpQuestion" type="warning"
+                  :closable="false" show-icon style="margin-top:12px" />
+      </div>
+
+      <!-- 导航 -->
+      <div class="room-nav" v-if="currentQuestion.userAnswer">
+        <el-button v-if="currentIndex > 0" @click="currentIndex--">
+          <el-icon><ArrowLeft /></el-icon>上一题
+        </el-button>
+        <el-button v-if="currentIndex < questions.length - 1" type="primary"
+                   @click="currentIndex++">
+          下一题<el-icon><ArrowRight /></el-icon>
+        </el-button>
+      </div>
+    </div>
+
+    <!-- 加载中 -->
+    <div class="room-body" v-else-if="loading">
+      <el-skeleton :rows="8" animated />
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { ref, computed, onMounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { getInterviewDetail, submitAnswer, finishInterview } from '../api/interview'
+
+const route = useRoute()
+const router = useRouter()
+const recordId = route.params.id
+
+const loading = ref(true)
+const detail = ref({})
+const questions = ref([])
+const currentIndex = ref(0)
+const myAnswer = ref('')
+const submitting = ref(false)
+
+const currentQuestion = computed(() => questions.value[currentIndex.value] || null)
+
+const allAnswered = computed(() =>
+  questions.value.length > 0 && questions.value.every(q => q.userAnswer)
+)
+
+const breakdown = computed(() => {
+  const q = currentQuestion.value
+  if (!q || !q.scoreBreakdown) return { correctness: 0, depth: 0, expression: 0 }
+  try {
+    const json = typeof q.scoreBreakdown === 'string'
+      ? JSON.parse(q.scoreBreakdown) : q.scoreBreakdown
+    return {
+      correctness: (json.correctness / 40 * 100).toFixed(0),
+      depth: (json.depth / 30 * 100).toFixed(0),
+      expression: (json.expression / 30 * 100).toFixed(0)
+    }
+  } catch {
+    return { correctness: 0, depth: 0, expression: 0 }
+  }
+})
+
+onMounted(async () => {
+  try {
+    const res = await getInterviewDetail(recordId)
+    detail.value = res.data
+    questions.value = res.data.questions || []
+    // 默认跳到第一道未作答的题
+    const firstUnanswered = questions.value.findIndex(q => !q.userAnswer)
+    currentIndex.value = firstUnanswered >= 0 ? firstUnanswered : 0
+  } catch {
+    ElMessage.error('加载面试数据失败')
+  } finally {
+    loading.value = false
+  }
+})
+
+async function handleSubmit() {
+  submitting.value = true
+  try {
+    const q = currentQuestion.value
+    const res = await submitAnswer(recordId, q.questionId, myAnswer.value)
+    // 更新本地数据
+    q.userAnswer = myAnswer.value
+    q.score = res.data.totalScore
+    q.scoreBreakdown = { correctness: res.data.correctness, depth: res.data.depth, expression: res.data.expression }
+    q.feedback = res.data.feedback
+    q.supplement = res.data.supplement
+    q.followUpQuestion = res.data.followUpQuestion
+    myAnswer.value = ''
+    ElMessage.success(`得分: ${res.data.totalScore}`)
+  } catch {
+    // 错误由拦截器处理
+  } finally {
+    submitting.value = false
+  }
+}
+
+async function handleFinish() {
+  try {
+    await ElMessageBox.confirm('确定结束面试并生成报告吗？', '提示', { type: 'info' })
+    await finishInterview(recordId)
+    ElMessage.success('面试报告已生成')
+    router.push(`/interview/${recordId}/report`)
+  } catch {
+    // 用户取消
+  }
+}
+
+function handleBack() {
+  if (questions.value.some(q => q.userAnswer) && detail.value.status === 'IN_PROGRESS') {
+    ElMessageBox.confirm('面试正在进行中，确定离开吗？已答题目已保存。', '提示', { type: 'warning' })
+      .then(() => router.push('/'))
+      .catch(() => {})
+  } else {
+    router.push('/')
+  }
+}
+
+function typeLabel(type) {
+  const map = {
+    RESUME_DEEP_DIVE: '简历深挖', JD_GAP: 'JD缺口检测',
+    TECH_BASIC: '技术基础', PROJECT: '项目经验', BEHAVIOR: '行为面试'
+  }
+  return map[type] || type
+}
+
+function typeTagColor(type) {
+  const map = { RESUME_DEEP_DIVE: '', JD_GAP: 'warning', TECH_BASIC: 'info', PROJECT: 'success', BEHAVIOR: '' }
+  return map[type] || ''
+}
+
+function scoreClass(score) {
+  if (!score) return ''
+  if (score >= 80) return 'score-high'
+  if (score >= 60) return 'score-mid'
+  return 'score-low'
+}
+
+function barColor(percent) {
+  if (percent >= 80) return '#67c23a'
+  if (percent >= 60) return '#e6a23c'
+  return '#f56c6c'
+}
+</script>
+
+<style scoped>
+.room-page {
+  min-height: 100vh;
+  background: var(--color-bg);
+  display: flex;
+  flex-direction: column;
+}
+
+.room-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+  padding: 0 var(--space-lg);
+  height: 52px;
+}
+.header-left { display: flex; align-items: center; gap: var(--space-md); }
+.question-progress { font-size: var(--text-sm); color: var(--color-text-secondary); }
+.header-center .interview-info { font-weight: 500; }
+
+.room-body {
+  max-width: 800px;
+  width: 100%;
+  margin: var(--space-lg) auto;
+  padding: 0 var(--space-md);
+}
+
+.question-text {
+  font-size: var(--text-base);
+  line-height: 1.8;
+  white-space: pre-wrap;
+}
+
+.answer-area h4, .feedback-area h4 {
+  font-size: var(--text-base);
+  margin-bottom: var(--space-md);
+}
+.answer-actions {
+  margin-top: var(--space-md);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.score-bars { margin: var(--space-md) 0; }
+.score-item {
+  display: flex;
+  align-items: center;
+  margin-bottom: var(--space-sm);
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+.score-item span:first-child { width: 50px; }
+.score-item span:last-child { width: 50px; text-align: right; }
+
+.room-nav {
+  display: flex;
+  justify-content: space-between;
+  padding: var(--space-md) 0;
+}
+</style>

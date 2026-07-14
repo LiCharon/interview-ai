@@ -1,0 +1,60 @@
+package com.interviewai.common;
+
+/**
+ * 统一响应状态码枚举
+ */
+public enum ResultCode {
+
+    SUCCESS(200, "操作成功"),
+    BAD_REQUEST(400, "请求参数错误"),
+    UNAUTHORIZED(401, "未登录或登录已过期"),
+    FORBIDDEN(403, "无权限访问"),
+    NOT_FOUND(404, "资源不存在"),
+    INTERNAL_ERROR(500, "服务器内部错误"),
+
+    // 业务错误码 1xxx
+    USERNAME_EXIST(1001, "用户名已存在"),
+    USER_NOT_FOUND(1002, "用户不存在"),
+    PASSWORD_ERROR(1003, "密码错误"),
+    TOKEN_INVALID(1004, "Token无效或已过期"),
+
+    // 业务错误码 2xxx — 面试相关
+    INTERVIEW_NOT_FOUND(2001, "面试记录不存在"),
+    INTERVIEW_NOT_BELONG(2002, "无权访问该面试记录"),
+    INTERVIEW_ALREADY_COMPLETED(2003, "面试已结束，无法继续作答"),
+    QUESTION_NOT_FOUND(2004, "题目不存在"),
+    QUESTION_ALREADY_ANSWERED(2005, "该题已作答"),
+    QUESTION_ORDER_ERROR(2006, "请按顺序作答"),
+    QUESTION_COUNT_ERROR(2007, "题目数量需在3-10之间"),
+    JD_OR_RESUME_EMPTY(2008, "岗位JD和简历内容不能为空"),
+    INTERVIEW_LIMIT_EXCEEDED(2009, "今日面试次数已达上限"),
+
+    // 业务错误码 3xxx — 面经相关
+    EXPERIENCE_NOT_FOUND(3001, "面经不存在"),
+
+    // 业务错误码 4xxx — AI相关
+    AI_TIMEOUT(4001, "AI服务响应超时，请稍后重试"),
+    AI_ERROR(4002, "AI服务异常"),
+    AI_RESPONSE_FORMAT_ERROR(4003, "AI返回格式异常"),
+
+    // 业务错误码 5xxx — 文件相关
+    FILE_TOO_LARGE(5001, "文件大小超出限制(最大5MB)"),
+    FILE_TYPE_NOT_SUPPORT(5002, "不支持的文件类型(仅支持PDF/TXT)"),
+    FILE_PARSE_ERROR(5003, "文件解析失败");
+
+    private final int code;
+    private final String message;
+
+    ResultCode(int code, String message) {
+        this.code = code;
+        this.message = message;
+    }
+
+    public int getCode() {
+        return code;
+    }
+
+    public String getMessage() {
+        return message;
+    }
+}

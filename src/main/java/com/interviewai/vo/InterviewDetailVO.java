@@ -1,0 +1,93 @@
+package com.interviewai.vo;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+import lombok.Builder;
+import lombok.Data;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * 面试详情视图 — 包含面试记录本身 + 所有题目的完整信息
+ */
+@Data
+@Builder
+@Schema(description = "面试详情")
+public class InterviewDetailVO {
+
+    // ===== 面试记录信息 =====
+    @Schema(description = "记录ID")
+    private Long recordId;
+
+    @Schema(description = "面试岗位")
+    private String position;
+
+    @Schema(description = "目标公司")
+    private String company;
+
+    @Schema(description = "难度")
+    private String difficulty;
+
+    @Schema(description = "实习类型")
+    private String jobType;
+
+    @Schema(description = "题目总数")
+    private Integer questionCount;
+
+    @Schema(description = "已答题数")
+    private Integer answeredCount;
+
+    @Schema(description = "当前总分")
+    private BigDecimal totalScore;
+
+    @Schema(description = "状态 (IN_PROGRESS/COMPLETED/ABORTED)")
+    private String status;
+
+    @Schema(description = "面试报告 (Markdown)")
+    private String report;
+
+    @Schema(description = "开始时间")
+    private LocalDateTime startedAt;
+
+    @Schema(description = "结束时间")
+    private LocalDateTime finishedAt;
+
+    // ===== 题目列表 =====
+    @Schema(description = "题目列表")
+    private List<QuestionDetailVO> questions;
+
+    // ===== 嵌套类：每道题的完整信息 =====
+    @Data
+    @Builder
+    @Schema(description = "题目详情")
+    public static class QuestionDetailVO {
+
+        @Schema(description = "题目ID")
+        private Long questionId;
+
+        @Schema(description = "题号")
+        private Integer order;
+
+        @Schema(description = "题目内容")
+        private String question;
+
+        @Schema(description = "题型")
+        private String type;
+
+        @Schema(description = "用户回答（null=未作答）")
+        private String userAnswer;
+
+        @Schema(description = "得分（null=未评分）")
+        private BigDecimal score;
+
+        @Schema(description = "AI反馈")
+        private String feedback;
+
+        @Schema(description = "补充知识点")
+        private String supplement;
+
+        @Schema(description = "AI追问")
+        private String followUpQuestion;
+    }
+}

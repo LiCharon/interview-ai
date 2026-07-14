@@ -1,0 +1,108 @@
+package com.interviewai.service.impl;
+
+import cn.hutool.core.util.StrUtil;
+import cn.hutool.json.JSONUtil;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.interviewai.common.BusinessException;
+import com.interviewai.common.PageResult;
+import com.interviewai.common.ResultCode;
+import com.interviewai.entity.InterviewExperience;
+import com.interviewai.mapper.ExperienceMapper;
+import com.interviewai.service.AiService;
+import com.interviewai.service.ExperienceService;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+
+import javax.annotation.Resource;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 面经服务实现
+ */
+@Slf4j
+@Service
+public class ExperienceServiceImpl implements ExperienceService {
+
+    @Resource
+    private ExperienceMapper experienceMapper;
+
+    @Resource
+    private AiService aiService;
+
+    @Override
+    public PageResult<InterviewExperience> list(String company, String position, int page, int size) {
+        LambdaQueryWrapper<InterviewExperience> wrapper = new LambdaQueryWrapper<>();
+        if (StrUtil.isNotBlank(company)) {
+            wrapper.like(InterviewExperience::getCompany, company);
+        }
+        if (StrUtil.isNotBlank(position)) {
+            wrapper.like(InterviewExperience::getPosition, position);
+        }
+        wrapper.orderByDesc(InterviewExperience::getCreatedAt);
+
+        Page<InterviewExperience> pageResult = experienceMapper.selectPage(new Page<>(page, size), wrapper);
+
+        return PageResult.of(
+                pageResult.getTotal(), pageResult.getPages(),
+                pageResult.getCurrent(), pageResult.getSize(),
+                pageResult.getRecords());
+    }
+
+    @Override
+    public InterviewExperience getDetail(Long id) {
+        InterviewExperience experience = experienceMapper.selectById(id);
+        if (experience == null) {
+            throw new BusinessException(ResultCode.EXPERIENCE_NOT_FOUND);
+        }
+        // 浏览数 +1
+        experience.setViewCount(experience.getViewCount() + 1);
+        experienceMapper.updateById(experience);
+        return experience;
+    }
+
+    @Override
+    public void create(InterviewExperience experience) {
+        experience.setViewCount(0);
+        experienceMapper.insert(experience);
+        log.info("面经录入成功: title={}, company={}", experience.getTitle(), experience.getCompany());
+    }
+
+    @Override
+    public Map<String, Object> search(String keyword) {
+        // Step 1: MySQL FULLTEXT 全文检索
+        List<InterviewExperience> results = experienceMapper.selectList(
+                new LambdaQueryWrapper<InterviewExperience>()
+                        .and(w -> w
+                                .like(InterviewExperience::getTitle, keyword)
+                                .or()
+                                .like(InterviewExperience::getContent, keyword))
+                        .orderByDesc(InterviewExperience::getViewCount)
+                        .last("LIMIT 5"));
+
+        Map<String, Object> resultMap = new HashMap<>();
+        resultMap.put("experiences", results);
+
+        // Step 2: 如果有结果，调 AI 总结
+        if (!results.isEmpty()) {
+            String experiencesJson = JSONUtil.toJsonStr(results);
+            String aiSummary = aiService.searchExperiences(keyword, experiencesJson);
+            resultMap.put("aiSummary", aiSummary);
+        } else {
+            resultMap.put("aiSummary", "暂无相关面经，建议尝试其他关键词或等待更多面经录入。");
+        }
+
+        resultMap.put("total", results.size());
+        return resultMap;
+    }
+
+    @Override
+    public Object getHot(int limit) {
+        return experienceMapper.selectList(
+                new LambdaQueryWrapper<InterviewExperience>()
+                        .orderByDesc(InterviewExperience::getViewCount)
+                        .last("LIMIT " + limit));
+    }
+}

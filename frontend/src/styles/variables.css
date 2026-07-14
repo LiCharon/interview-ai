@@ -1,0 +1,40 @@
+/* ===== 颜色系统 ===== */
+:root {
+  --color-primary: #1a5fdc;
+  --color-primary-light: #e8f0fe;
+  --color-bg: #f5f7fa;
+  --color-surface: #ffffff;
+  --color-border: #e4e7ed;
+  --color-text: #303133;
+  --color-text-secondary: #909399;
+  --color-text-placeholder: #c0c4cc;
+
+  /* 功能色 */
+  --color-success: #67c23a;
+  --color-warning: #e6a23c;
+  --color-danger: #f56c6c;
+
+  /* 面试得分专用 */
+  --score-high: #67c23a;
+  --score-mid: #e6a23c;
+  --score-low: #f56c6c;
+
+  /* ===== 间距系统（4px 基准）===== */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 32px;
+  --space-2xl: 48px;
+
+  /* ===== 字号系统 ===== */
+  --text-xs: 12px;
+  --text-sm: 14px;
+  --text-base: 16px;
+  --text-lg: 18px;
+  --text-xl: 24px;
+
+  /* ===== Element Plus 主题覆盖 ===== */
+  --el-color-primary: var(--color-primary);
+  --el-border-radius-base: 6px;
+}

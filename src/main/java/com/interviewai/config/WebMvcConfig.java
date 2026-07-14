@@ -1,0 +1,70 @@
+package com.interviewai.config;
+
+import com.interviewai.interceptor.JwtInterceptor;
+import com.interviewai.interceptor.RateLimitInterceptor;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.web.servlet.config.annotation.CorsRegistry;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+
+import javax.annotation.Resource;
+
+/**
+ * WebMvc 配置 — 跨域 + 拦截器注册
+ * 拦截器执行顺序：JwtInterceptor → RateLimitInterceptor
+ * JWT 先验证身份并设置 userId，限流拦截器依赖 userId
+ */
+@Configuration
+public class WebMvcConfig implements WebMvcConfigurer {
+
+    @Resource
+    private JwtInterceptor jwtInterceptor;
+
+    @Resource
+    private RateLimitInterceptor rateLimitInterceptor;
+
+    /**
+     * 跨域配置（开发阶段允许所有来源，生产需收紧）
+     */
+    @Override
+    public void addCorsMappings(CorsRegistry registry) {
+        registry.addMapping("/api/**")
+                .allowedOriginPatterns("*")
+                .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
+                .allowedHeaders("*")
+                .allowCredentials(true)
+                .maxAge(3600);
+    }
+
+    /**
+     * 注册拦截器（JWT 先验证 → 限流后检查）
+     */
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        // 第1层：JWT 认证（给 request 设置 userId）
+        registry.addInterceptor(jwtInterceptor)
+                .addPathPatterns("/api/**")
+                .excludePathPatterns(
+                        "/api/user/register",
+                        "/api/user/login",
+                        "/doc.html",
+                        "/v3/api-docs/**",
+                        "/swagger-ui/**",
+                        "/webjars/**",
+                        "/error"
+                );
+
+        // 第2层：接口限流（依赖 JWT 设置的 userId）
+        registry.addInterceptor(rateLimitInterceptor)
+                .addPathPatterns("/api/**")
+                .excludePathPatterns(
+                        "/api/user/register",
+                        "/api/user/login",
+                        "/doc.html",
+                        "/v3/api-docs/**",
+                        "/swagger-ui/**",
+                        "/webjars/**",
+                        "/error"
+                );
+    }
+}

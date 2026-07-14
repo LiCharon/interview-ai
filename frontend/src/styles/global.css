@@ -1,0 +1,74 @@
+@import './variables.css';
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html, body {
+  height: 100%;
+  font-family: 'Helvetica Neue', Helvetica, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-size: var(--text-sm);
+  color: var(--color-text);
+  background-color: var(--color-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+#app {
+  min-height: 100vh;
+}
+
+/* ===== 通用布局 ===== */
+.page-container {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: var(--space-lg);
+}
+
+.page-header {
+  margin-bottom: var(--space-lg);
+}
+
+.page-header h1 {
+  font-size: var(--text-xl);
+  font-weight: 600;
+  margin-bottom: var(--space-xs);
+}
+
+.page-header p {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+/* ===== 卡片 ===== */
+.card {
+  background: var(--color-surface);
+  border-radius: 8px;
+  border: 1px solid var(--color-border);
+  padding: var(--space-lg);
+  margin-bottom: var(--space-md);
+}
+
+/* ===== AI 反馈内容渲染 ===== */
+.ai-content {
+  line-height: 1.8;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ai-content h2 { font-size: var(--text-lg); margin: var(--space-md) 0 var(--space-sm); }
+.ai-content h3 { font-size: var(--text-base); margin: var(--space-md) 0 var(--space-sm); }
+.ai-content p { margin-bottom: var(--space-sm); }
+.ai-content ul, .ai-content ol { padding-left: var(--space-lg); margin-bottom: var(--space-sm); }
+.ai-content code {
+  background: var(--color-primary-light);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: var(--text-xs);
+}
+
+/* ===== 得分颜色 ===== */
+.score-high { color: var(--score-high); font-weight: 600; }
+.score-mid  { color: var(--score-mid); font-weight: 600; }
+.score-low  { color: var(--score-low); font-weight: 600; }

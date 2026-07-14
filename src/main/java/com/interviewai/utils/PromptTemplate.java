@@ -1,0 +1,206 @@
+package com.interviewai.utils;
+
+import java.util.List;
+
+/**
+ * Prompt 模板管理 — 所有 AI 交互的提示词统一维护在这里
+ */
+public class PromptTemplate {
+
+    // ==================== 出题 Prompt ====================
+
+    /**
+     * 构建出题的系统提示词
+     */
+    public static String buildQuestionSystemPrompt() {
+        return "你是一名资深的技术面试官，拥有10年以上互联网大厂面试经验。" +
+                "你擅长根据候选人的简历和岗位JD，设计具有针对性的面试题目。" +
+                "你的出题风格是：先挖掘候选人简历中的项目亮点进行深挖，" +
+                "再检测JD中要求但候选人简历中未体现的技能缺口，" +
+                "最后补充必要的技术基础题和行为面试题。" +
+                "你出的每道题都应该有明确的考察目的和期望的得分点。" +
+                "请严格按照要求的JSON格式返回，不要添加任何额外的解释文字。";
+    }
+
+    /**
+     * 构建出题的用户提示词
+     */
+    public static String buildQuestionUserPrompt(String position, String company,
+                                                  String difficulty, String jobType,
+                                                  int questionCount, List<String> focusAreas,
+                                                  String jdContent, String resumeContent) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("请根据以下信息，生成").append(questionCount).append("道个性化面试题。\n\n");
+
+        if (company != null && !company.isEmpty()) {
+            sb.append("【目标公司】").append(company).append("\n");
+        }
+        sb.append("【面试岗位】").append(position).append("\n");
+        sb.append("【面试难度】").append(difficulty).append("\n");
+        sb.append("【面试类型】").append(jobType).append("\n");
+
+        if (focusAreas != null && !focusAreas.isEmpty()) {
+            sb.append("【侧重方向】").append(String.join("、", focusAreas)).append("\n");
+        }
+
+        sb.append("\n【岗位JD】\n").append(jdContent).append("\n\n");
+        sb.append("【候选人简历】\n").append(resumeContent).append("\n\n");
+
+        sb.append("【出题要求】\n");
+        sb.append("1. 题目必须高度个性化，基于简历和JD的差异来设计\n");
+        sb.append("2. 至少40%的题目需要深挖简历中的具体项目经历\n");
+        sb.append("3. 至少1-2题检测JD要求但简历未体现的技能（JD缺口检测）\n");
+        sb.append("4. 题目难度需匹配").append(difficulty).append("级别\n");
+        sb.append("5. 每道题的expectedPoints需列出3-5个具体的关键得分点\n");
+        sb.append("6. 题型分布建议：RESUME_DEEP_DIVE(深挖简历) / JD_GAP(JD缺口) / TECH_BASIC(技术基础) / PROJECT(项目经验) / BEHAVIOR(行为面试)\n\n");
+
+        sb.append("请严格按照以下JSON格式返回，不要包含markdown代码块标记：\n");
+        sb.append("[{\n");
+        sb.append("  \"question\": \"题目内容（针对候选人具体情况设计）\",\n");
+        sb.append("  \"type\": \"RESUME_DEEP_DIVE\",\n");
+        sb.append("  \"expectedPoints\": [\"得分点1\", \"得分点2\", \"得分点3\"]\n");
+        sb.append("}]");
+
+        return sb.toString();
+    }
+
+    // ==================== 评分 Prompt ====================
+
+    /**
+     * 构建评分的系统提示词
+     */
+    public static String buildScoreSystemPrompt() {
+        return "你是一名严格但公正的技术面试官。你的任务是评估候选人对面试题的回答质量。" +
+                "你需要从正确性、深度、表达三个维度进行评分，并给出具体、有建设性的反馈。" +
+                "你的反馈应该指出优点和不足，并提供补充知识点帮助候选人提升。" +
+                "如果候选人的回答有明确的可追问点，请生成一个高质量的追问。" +
+                "请严格按照要求的JSON格式返回，不要添加任何额外的解释文字。";
+    }
+
+    /**
+     * 构建评分的用户提示词
+     */
+    public static String buildScoreUserPrompt(String question, String expectedPoints,
+                                               String userAnswer) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("请对候选人的回答进行评分。\n\n");
+        sb.append("【面试题目】\n").append(question).append("\n\n");
+        sb.append("【期望得分点】\n").append(expectedPoints).append("\n\n");
+        sb.append("【候选人回答】\n").append(userAnswer).append("\n\n");
+
+        sb.append("【评分要求】\n");
+        sb.append("1. correctness(0-40分)：关键知识点是否准确、全面\n");
+        sb.append("2. depth(0-30分)：是否深入原理、有自己的理解，而非死记硬背\n");
+        sb.append("3. expression(0-30分)：逻辑是否清晰、表达是否流畅、能否让面试官理解\n");
+        sb.append("4. feedback：具体评价（优点+不足），不少于50字\n");
+        sb.append("5. supplement：补充候选人未提到的关键知识点\n");
+        sb.append("6. followUpQuestion：如果回答中有值得深挖的点，生成追问；否则返回null\n\n");
+
+        sb.append("请严格按照以下JSON格式返回：\n");
+        sb.append("{\n");
+        sb.append("  \"totalScore\": 85,\n");
+        sb.append("  \"correctness\": 35,\n");
+        sb.append("  \"depth\": 25,\n");
+        sb.append("  \"expression\": 25,\n");
+        sb.append("  \"feedback\": \"你的回答中...\",\n");
+        sb.append("  \"supplement\": \"你未提到的关键点有...\",\n");
+        sb.append("  \"followUpQuestion\": \"追问内容或null\"\n");
+        sb.append("}");
+
+        return sb.toString();
+    }
+
+    // ==================== 面试报告 Prompt ====================
+
+    /**
+     * 构建面试报告的系统提示词
+     */
+    public static String buildReportSystemPrompt() {
+        return "你是一名资深的面试评估专家。你的任务是根据候选人在模拟面试中的表现，" +
+                "生成一份全面、有深度的面试评估报告。" +
+                "报告需要涵盖总体评价、各题分析、薄弱知识点、简历改进建议和学习路径。" +
+                "你的评价应该专业、客观、有建设性。";
+    }
+
+    /**
+     * 构建面试报告的用户提示词
+     */
+    public static String buildReportUserPrompt(String position, String company,
+                                                String difficulty, String jobType,
+                                                String questionsJson) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("请根据以下模拟面试数据，生成面试评估报告。\n\n");
+        if (company != null && !company.isEmpty()) {
+            sb.append("【目标公司】").append(company).append("\n");
+        }
+        sb.append("【岗位】").append(position).append("\n");
+        sb.append("【难度】").append(difficulty).append("\n");
+        sb.append("【类型】").append(jobType).append("\n\n");
+
+        sb.append("【面试题目与回答详情（JSON格式）】\n").append(questionsJson).append("\n\n");
+
+        sb.append("请生成一份Markdown格式的面试报告，包含以下内容：\n\n");
+        sb.append("## 一、总体评价\n");
+        sb.append("- 总分及评级（优秀/良好/一般/需加强）\n");
+        sb.append("- 整体表现概述（2-3句话）\n\n");
+        sb.append("## 二、各题详细分析\n");
+        sb.append("- 每道题：得分、亮点、不足、建议\n\n");
+        sb.append("## 三、薄弱知识点\n");
+        sb.append("- 按优先级列出Top 3薄弱领域\n");
+        sb.append("- 每个薄弱点给出学习建议\n\n");
+        sb.append("## 四、简历改进建议\n");
+        sb.append("- 简历中哪些描述不够具体或缺少量化\n");
+        sb.append("- 建议如何优化\n\n");
+        sb.append("## 五、下一步学习路径\n");
+        sb.append("- 未来1-2周的具体准备建议\n");
+        sb.append("- 推荐的复习优先级");
+
+        return sb.toString();
+    }
+
+    // ==================== 面经搜索 Prompt ====================
+
+    /**
+     * 构建面经搜索总结的系统提示词
+     */
+    public static String buildExperienceSearchSystemPrompt() {
+        return "你是一名求职顾问，擅长分析和总结面试经验。";
+    }
+
+    /**
+     * 构建面经搜索总结的用户提示词
+     */
+    public static String buildExperienceSearchUserPrompt(String keyword, String experiencesJson) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("用户搜索了关键词：「").append(keyword).append("」\n\n");
+        sb.append("以下是搜索到的相关面经（JSON格式）：\n");
+        sb.append(experiencesJson).append("\n\n");
+        sb.append("请基于以上面经，总结以下内容：\n");
+        sb.append("1. 该公司/岗位的高频面试题 Top 5\n");
+        sb.append("2. 面试流程特点\n");
+        sb.append("3. 建议重点准备的领域\n\n");
+        sb.append("请用简洁的Markdown格式输出，如果相关面经较少，请如实说明。");
+        return sb.toString();
+    }
+
+    // ==================== JD 搜索生成 Prompt ====================
+
+    /**
+     * 构建 AI 生成模拟 JD 的提示词
+     */
+    public static String buildJdSearchPrompt(String company, String position, String jobType) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("请根据你的知识，生成一份尽可能真实的岗位JD。\n\n");
+        sb.append("【公司】").append(company).append("\n");
+        sb.append("【岗位】").append(position).append("\n");
+        sb.append("【类型】").append(jobType).append("\n\n");
+        sb.append("要求：\n");
+        sb.append("1. 包含岗位职责（3-5条）\n");
+        sb.append("2. 包含任职要求（3-5条）\n");
+        sb.append("3. 包含加分项（如有）\n");
+        sb.append("4. 尽可能接近").append(company).append("实际招聘风格\n");
+        sb.append("5. 用Markdown格式输出\n\n");
+        sb.append("注意：这是用于模拟面试训练的JD，不是真实招聘信息，请在开头注明「以下JD为AI基于公开信息模拟生成，仅供训练使用」。");
+        return sb.toString();
+    }
+}
