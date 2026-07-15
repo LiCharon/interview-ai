@@ -1,83 +1,57 @@
-# CLAUDE.md — AI 面试模拟系统项目规则
-
-## 项目定位
-AI 智能面试模拟系统，为求职者提供基于 JD+简历的个性化模拟面试与面经知识库服务。
+# CLAUDE.md — AI 面试模拟系统
 
 ## 技术栈
-- 后端：SpringBoot 2.7.x + MyBatis-Plus 3.5.x + MySQL 8.0 + Redis 7.x + JWT + Knife4j
-- AI：DeepSeek API (OpenAI 兼容格式)
-- PDF 解析：Apache PDFBox 2.x
-- 工具库：Hutool 5.8.x
-- 前端：Vue3 + Element Plus + Axios
+后端：SpringBoot 2.7 + MyBatis-Plus 3.5 + MySQL 8.0 + Redis 7 + JWT + Knife4j + Hutool
+AI：DeepSeek API (OpenAI 兼容)
+前端：Vue3 + Element Plus + Axios + Vite
 
-## 分层规范
+## 后端分层
 
-### Controller 层（控制层）
-- 只做三件事：接收参数、调用 Service、返回结果
-- 不写任何业务逻辑
-- 使用 `@Validated` 校验入参
-- 返回统一格式 `Result<T>`
+**Controller** — 接参数、调 Service、返回 `Result<T>`。加 `@Validated` 校验，不写业务逻辑，不写 try-catch。
 
-### Service 层（服务层）
-- 所有业务逻辑写在这里
-- 一个 Service 只做一件核心事情
-- 调用 Mapper 获取数据，不直接操作数据库
-- 异常情况抛 `BusinessException`，不要返回 null
+**Service** — 全部业务逻辑。抛 `BusinessException` 代替返回 null。接口 + impl 一一对应。
 
-### Mapper 层（数据访问层）
-- 继承 MyBatis-Plus `BaseMapper<T>`
-- 只写数据库操作，不写业务逻辑
-- 复杂查询写在 XML 或使用 LambdaQueryWrapper
+**Mapper** — 继承 `BaseMapper<T>`，复杂查询用 `LambdaQueryWrapper`，不写业务逻辑。
 
-## 命名规范
-- 类名：大驼峰 `InterviewRecord`
-- 方法名/变量名：小驼峰 `startInterview`
-- 常量：全大写蛇形 `MAX_QUESTION_COUNT`
-- 包名：全小写
-- Entity 与表名一致（下划线转驼峰自动处理）
-- 入参 DTO：`XxxRequest` 结尾
-- 出参 DTO：`XxxResponse` 结尾
-- 视图对象：`XxxVO` 结尾
-- 不使用拼音，不用缩写（DTO/VO/ID/AI 等通用缩写除外）
+**AI 调用链路**：`PromptTemplate` 管 prompt 字符串 → `AiService` 编排解析 JSON → `DeepSeekClient` 纯 HTTP 通信。改 prompt 只动 PromptTemplate，加 AI 能力按此链路追加。
 
-## 统一响应格式
+**拦截器顺序**：`JwtInterceptor` 在前设 userId → `RateLimitInterceptor` 在后消费 userId，顺序不能反。
+
+## 命名与包结构
+- 类名大驼峰 `InterviewRecord`，方法/变量小驼峰 `startInterview`
+- 入参 `XxxRequest`，出参 `XxxResponse`，视图 `XxxVO`
+- Entity 名 = 表名（下划线自动转驼峰）
+- 不用拼音，不用缩写（DTO/VO/AI 等通用缩写除外）
+- 错误码分段：1xxx 用户 / 2xxx 面试 / 3xxx 面经 / 4xxx AI / 5xxx 文件
+
+## 统一响应
 ```java
-Result<T> {
-    code: Integer,    // 200成功，其他为错误码
-    message: String,  // 提示信息
-    data: T           // 响应数据
-}
+Result<T> { code, message, data }
+// 成功：Result.success(data) 或 Result.success(msg, data)
+// 失败：抛 BusinessException(ResultCode.XXX, msg)
+// 全局异常处理：GlobalExceptionHandler 统一包装为 Result
 ```
-- 成功用 `Result.success(data)`
-- 失败用 `Result.fail(code, message)`
 
-## 异常处理
-- 业务异常统一抛 `BusinessException(code, message)`
-- 由 `GlobalExceptionHandler` 统一捕获并包装为 `Result`
-- Controller 层禁止写 try-catch
-- 参数校验失败由 Spring Validation 自动抛出，GlobalExceptionHandler 统一处理
+## 前端规范
+- `<script setup>` + `reactive()` 绑表单 + `el-form rules` 校验
+- API 模块按后端 Controller 一一对应，统一走 `api/index.js` 的 Axios 实例
+- `Result<T>` 的 `code === 200` 算成功，401 清 token 跳登录
+- 样式用 CSS 变量，`<style scoped>` 隔离，Element Plus 覆盖集中在 `variables.css`
 
-## 参数校验
-- 使用 `@NotNull` `@NotBlank` `@Size` 等 JSR-303 注解
-- 不在 Service 层手写 `if (xxx == null)` 判断
-- 嵌套对象使用 `@Valid`
-
-## 敏感信息
-- API Key、数据库密码等放 `application-dev.yml`
-- `application-dev.yml` 已在 `.gitignore` 中，不提交
-- 代码中通过 `@Value` 注入，不硬编码
-
-## Git 提交规范（Conventional Commits）
-- `feat: 功能描述`
-- `fix: 修复描述`
-- `docs: 文档更新`
-- `refactor: 重构描述`
-- `style: 代码格式调整`
-- `chore: 构建/配置变更`
+## Git 提交
+```
+feat: 功能描述
+fix: 修复描述
+refactor: 重构
+docs: 文档
+chore: 构建/配置
+```
 
 ## 禁止事项
-- ❌ 不硬编码中文错误消息（统一用 ResultCode 枚举）
-- ❌ Entity 不暴露到 Controller 层（用 VO/DTO 转换）
-- ❌ 不在循环中操作数据库（用批量操作）
-- ❌ 不用 `System.out.println` 打日志（用 Slf4j）
-- ❌ 不提交 `.idea/` `target/` `*.log` 到 Git
+- ❌ Entity 暴露到 Controller（用 VO/DTO 转换）
+- ❌ 循环中操作数据库（批量处理）
+- ❌ `System.out.println`（用 Slf4j）
+- ❌ 硬编码中文错误消息（用 ResultCode）
+- ❌ 硬编码 API Key / 密码（放 `application-dev.yml`，已 gitignore）
+- ❌ 提交 `.idea/` `target/` `node_modules/` `dist/` `*.log`
+- ❌ 前端直接操作 DOM 或 localStorage
