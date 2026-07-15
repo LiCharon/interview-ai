@@ -17,8 +17,28 @@
     <name>interview-ai</name>
     <description>AI 智能面试模拟系统</description>
 
+    <!-- 阿里云 Maven 镜像仓库（国内访问快） -->
+    <repositories>
+        <repository>
+            <id>aliyun-maven</id>
+            <url>https://maven.aliyun.com/repository/public</url>
+            <releases><enabled>true</enabled></releases>
+            <snapshots><enabled>false</enabled></snapshots>
+        </repository>
+        <repository>
+            <id>spring-milestones</id>
+            <url>https://maven.aliyun.com/repository/spring</url>
+        </repository>
+    </repositories>
+    <pluginRepositories>
+        <pluginRepository>
+            <id>aliyun-maven-plugin</id>
+            <url>https://maven.aliyun.com/repository/public</url>
+        </pluginRepository>
+    </pluginRepositories>
+
     <properties>
-        <java.version>8</java.version>
+        <java.version>11</java.version>
         <mybatis-plus.version>3.5.3.1</mybatis-plus.version>
         <hutool.version>5.8.23</hutool.version>
         <knife4j.version>4.1.0</knife4j.version>

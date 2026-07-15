@@ -44,5 +44,5 @@ jwt:
 deepseek:
   api-key: your-api-key-here
   base-url: https://api.deepseek.com
-  model: deepseek-chat
-  timeout: 60000  # 超时时间，单位毫秒
+  model: deepseek-v4-pro
+  timeout: 120000  # 超时时间，单位毫秒（v4-pro 推理模型需更长时间）
