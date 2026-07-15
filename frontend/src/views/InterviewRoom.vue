@@ -17,8 +17,9 @@
       </div>
       <div class="header-right">
         <el-button v-if="allAnswered && detail.status === 'IN_PROGRESS'"
-                   type="success" @click="handleFinish">
-          结束面试，生成报告
+                   type="success" :loading="finishing" :disabled="finishing"
+                   @click="handleFinish">
+          {{ finishing ? '正在生成报告，请稍候...' : '结束面试，生成报告' }}
         </el-button>
       </div>
     </div>
@@ -127,6 +128,7 @@ const questions = ref([])
 const currentIndex = ref(0)
 const myAnswer = ref('')
 const submitting = ref(false)
+const finishing = ref(false)
 
 const currentQuestion = computed(() => questions.value[currentIndex.value] || null)
 
@@ -188,12 +190,22 @@ async function handleSubmit() {
 
 async function handleFinish() {
   try {
-    await ElMessageBox.confirm('确定结束面试并生成报告吗？', '提示', { type: 'info' })
+    await ElMessageBox.confirm(
+      '确定结束面试并生成报告吗？AI 分析需要约 15-30 秒，请耐心等待。',
+      '提示',
+      { type: 'info' }
+    )
+  } catch {
+    return  // 用户取消
+  }
+
+  finishing.value = true
+  try {
     await finishInterview(recordId)
     ElMessage.success('面试报告已生成')
     router.push(`/interview/${recordId}/report`)
   } catch {
-    // 用户取消
+    finishing.value = false
   }
 }
 
