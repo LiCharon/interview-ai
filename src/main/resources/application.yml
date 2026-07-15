@@ -46,3 +46,7 @@ deepseek:
   base-url: https://api.deepseek.com
   model: deepseek-v4-pro
   timeout: 120000  # 超时时间，单位毫秒（v4-pro 推理模型需更长时间）
+
+# Tesseract OCR 配置
+tesseract:
+  path: E:/Tesseract/tesseract.exe

@@ -4,6 +4,7 @@ import com.interviewai.common.BusinessException;
 import com.interviewai.common.ResultCode;
 import com.interviewai.utils.PdfUtil;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -15,6 +16,9 @@ import java.io.IOException;
 @Slf4j
 @Service
 public class PdfService {
+
+    @Value("${tesseract.path:tesseract}")
+    private String tesseractPath;
 
     /**
      * 上传并解析简历文件
@@ -35,10 +39,16 @@ public class PdfService {
         String lowerName = originalFilename.toLowerCase();
 
         try {
-            // PDF 文件 → PDFBox 提取文字
+            // PDF 文件 → PDFBox 提取文字，扫描件自动走 OCR
             if (lowerName.endsWith(".pdf")) {
                 log.info("解析 PDF 简历: {}", originalFilename);
-                return PdfUtil.extractText(file.getInputStream());
+                String text = PdfUtil.extractText(file.getInputStream(), tesseractPath);
+                if (text.trim().length() < 10) {
+                    throw new BusinessException(ResultCode.FILE_PARSE_ERROR,
+                            "简历解析失败：PDF 可能为扫描件且系统未安装 Tesseract OCR。"
+                            + "请安装 Tesseract-OCR（勾选中文语言包）或直接粘贴简历文本");
+                }
+                return text;
             }
             // TXT 文件 → 直接读取
             else if (lowerName.endsWith(".txt")) {
