@@ -46,6 +46,8 @@ refactor: 重构
 docs: 文档
 chore: 构建/配置
 ```
+- **每次功能完成或 bug 修复后立即提交**，不攒到一批再交
+- 一个 commit 只做一件事，不混搭（修 bug 和加功能分开）
 
 ## 禁止事项
 - ❌ Entity 暴露到 Controller（用 VO/DTO 转换）
