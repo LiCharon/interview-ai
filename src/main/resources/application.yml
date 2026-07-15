@@ -35,9 +35,9 @@ knife4j:
   setting:
     language: zh_cn
 
-# JWT 配置
+# JWT 配置（敏感信息请在 application-dev.yml 中覆盖）
 jwt:
-  secret: interview-ai-jwt-secret-key-2024-please-change-in-production
+  secret: your-jwt-secret-here
   expiration: 86400000  # 24小时，单位毫秒
 
 # DeepSeek API 配置（敏感信息请在 application-dev.yml 中覆盖）

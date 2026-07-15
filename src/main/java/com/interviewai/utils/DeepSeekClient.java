@@ -82,18 +82,16 @@ public class DeepSeekClient {
 
         log.info("DeepSeek API 调用: model={}, promptLength={}", model, userPrompt.length());
 
-        try {
-            HttpResponse response = HttpRequest.post(url)
-                    .header("Authorization", "Bearer " + apiKey)
-                    .header("Content-Type", "application/json")
-                    .body(JSONUtil.toJsonStr(body))
-                    .timeout(timeout)
-                    .execute();
+        try (HttpResponse response = HttpRequest.post(url)
+                .header("Authorization", "Bearer " + apiKey)
+                .header("Content-Type", "application/json")
+                .body(JSONUtil.toJsonStr(body))
+                .timeout(timeout)
+                .execute()) {
 
             if (response.getStatus() != 200) {
                 String errorBody = response.body();
                 log.error("DeepSeek API 返回错误: status={}, body={}", response.getStatus(), errorBody);
-                // 尝试从响应中提取具体错误信息
                 String errorMsg = "AI服务返回错误，状态码: " + response.getStatus();
                 try {
                     JSONObject errorJson = JSONUtil.parseObj(errorBody);

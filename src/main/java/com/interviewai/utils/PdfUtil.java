@@ -45,11 +45,11 @@ public class PdfUtil {
         }
 
         // 第二步：文字过少，尝试 OCR
-        log.info("PDFBox 提取文字仅 {} 字符，低于阈值 {}，尝试 OCR",
-                text == null ? 0 : text.trim().length(), OCR_THRESHOLD);
+        int textLen = text != null ? text.trim().length() : 0;
+        log.info("PDFBox 提取文字仅 {} 字符，低于阈值 {}，尝试 OCR", textLen, OCR_THRESHOLD);
         String ocrText = extractTextByOcr(new ByteArrayInputStream(pdfBytes), tesseractPath);
-        if (ocrText != null && ocrText.trim().length() > text.trim().length()) {
-            log.info("OCR 识别成功: {} 字符 (PDFBox 仅 {} 字符)", ocrText.trim().length(), text.trim().length());
+        if (ocrText != null && ocrText.trim().length() > textLen) {
+            log.info("OCR 识别成功: {} 字符 (PDFBox 仅 {} 字符)", ocrText.trim().length(), textLen);
             return ocrText;
         }
 
@@ -66,6 +66,7 @@ public class PdfUtil {
             PDFTextStripper stripper = new PDFTextStripper();
             stripper.setSortByPosition(true);
             String text = stripper.getText(document);
+            if (text == null) text = "";
             log.info("PDFBox 文字提取: {} 页, {} 字符", document.getNumberOfPages(), text.length());
             return text;
         } catch (IOException e) {
@@ -141,10 +142,12 @@ public class PdfUtil {
             );
             pb.redirectErrorStream(true);
             Process process = pb.start();
+
+            // 必须先消费 stdout 再 waitFor()，否则输出满管道缓冲区 → 进程卡死
+            String output = new String(process.getInputStream().readAllBytes());
             int exitCode = process.waitFor();
 
             if (exitCode == 0) {
-                // Tesseract 输出文件为 outputBase.txt
                 File txtFile = new File(outputBase + ".txt");
                 if (txtFile.exists()) {
                     String text = Files.readString(txtFile.toPath());
@@ -152,8 +155,7 @@ public class PdfUtil {
                     return text;
                 }
             } else {
-                String error = new String(process.getInputStream().readAllBytes());
-                log.error("Tesseract 返回非 0 ({}): {}", exitCode, error);
+                log.error("Tesseract 返回非 0 ({}): {}", exitCode, output);
             }
         } catch (IOException e) {
             log.error("Tesseract 调用失败（请确认已安装 Tesseract-OCR 并添加到 PATH）: {}", e.getMessage());

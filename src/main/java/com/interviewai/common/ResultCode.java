@@ -40,7 +40,10 @@ public enum ResultCode {
     // 业务错误码 5xxx — 文件相关
     FILE_TOO_LARGE(5001, "文件大小超出限制(最大5MB)"),
     FILE_TYPE_NOT_SUPPORT(5002, "不支持的文件类型(仅支持PDF/TXT)"),
-    FILE_PARSE_ERROR(5003, "文件解析失败");
+    FILE_PARSE_ERROR(5003, "文件解析失败"),
+    FILE_EMPTY(5004, "文件不能为空"),
+    FILE_NAME_EMPTY(5005, "文件名不能为空"),
+    FILE_OCR_EMPTY(5006, "简历文字过少，请确认PDF为文字型而非扫描件，或粘贴文本");
 
     private final int code;
     private final String message;

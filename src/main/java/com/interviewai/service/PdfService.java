@@ -28,12 +28,12 @@ public class PdfService {
      */
     public String parseResume(MultipartFile file) {
         if (file.isEmpty()) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "文件不能为空");
+            throw new BusinessException(ResultCode.FILE_EMPTY);
         }
 
         String originalFilename = file.getOriginalFilename();
         if (originalFilename == null) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "文件名不能为空");
+            throw new BusinessException(ResultCode.FILE_NAME_EMPTY);
         }
 
         String lowerName = originalFilename.toLowerCase();
@@ -44,9 +44,7 @@ public class PdfService {
                 log.info("解析 PDF 简历: {}", originalFilename);
                 String text = PdfUtil.extractText(file.getInputStream(), tesseractPath);
                 if (text.trim().length() < 10) {
-                    throw new BusinessException(ResultCode.FILE_PARSE_ERROR,
-                            "简历解析失败：PDF 可能为扫描件且系统未安装 Tesseract OCR。"
-                            + "请安装 Tesseract-OCR（勾选中文语言包）或直接粘贴简历文本");
+                    throw new BusinessException(ResultCode.FILE_OCR_EMPTY);
                 }
                 return text;
             }

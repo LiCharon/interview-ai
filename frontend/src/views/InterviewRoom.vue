@@ -205,6 +205,8 @@ async function handleFinish() {
     ElMessage.success('面试报告已生成')
     router.push(`/interview/${recordId}/report`)
   } catch {
+    // axios 拦截器已展示错误信息
+  } finally {
     finishing.value = false
   }
 }
