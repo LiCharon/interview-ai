@@ -47,6 +47,9 @@ public class WebMvcConfig implements WebMvcConfigurer {
                 .excludePathPatterns(
                         "/api/user/register",
                         "/api/user/login",
+                        "/api/experience/list",
+                        "/api/experience/hot",
+                        "/api/experience/*",
                         "/doc.html",
                         "/v3/api-docs/**",
                         "/swagger-ui/**",
@@ -60,6 +63,9 @@ public class WebMvcConfig implements WebMvcConfigurer {
                 .excludePathPatterns(
                         "/api/user/register",
                         "/api/user/login",
+                        "/api/experience/list",
+                        "/api/experience/hot",
+                        "/api/experience/*",
                         "/doc.html",
                         "/v3/api-docs/**",
                         "/swagger-ui/**",
