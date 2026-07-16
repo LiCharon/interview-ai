@@ -57,3 +57,15 @@ chore: 构建/配置
 - ❌ 硬编码 API Key / 密码（放 `application-dev.yml`，已 gitignore）
 - ❌ 提交 `.idea/` `target/` `node_modules/` `dist/` `*.log`
 - ❌ 前端直接操作 DOM 或 localStorage
+
+## Token 预算控制
+
+- **优先精准工具**：能用 `Read`/`Grep`/`Glob` 直接定位的，不用 Agent 或 Bash 绕路
+- **Agent 用在小处**：仅跨多文件探索或需要结构化输出时使用，单文件读取直接用 Read
+- **并行优于串行**：多个独立查询（读文件、搜索、API 测试）放在同一轮并行发出
+- **单轮收束**：已知信息的确认/校验不要拆成多轮对话，一轮内完成
+- **避免重复读取**：同一文件同一会话内不反复 Read，已读内容直接引用
+- **Bash 克制**：`find`/`grep`/`cat` 用专用工具替代；仅构建/测试/启停服务用 Bash
+- **Agent 探索深度标注**：Explore agent 默认 `medium`，除非明确要求才用 `very thorough`
+- **Workflow 门槛**：单文件小改动不用 Workflow；多文件并行探索才考虑
+- **上下文回收**：排查类对话，定位根因后直接动手，不复述完整推理链
