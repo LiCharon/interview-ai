@@ -5,6 +5,8 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.rendering.ImageType;
 import org.apache.pdfbox.rendering.PDFRenderer;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -14,40 +16,53 @@ import java.nio.file.Path;
 import java.util.Comparator;
 
 /**
- * PDF 工具 — 使用 Apache PDFBox 提取文字内容
- * 文字型 PDF 直接用 PDFBox 提取，扫描件/图片型 PDF 通过 Tesseract OCR 识别
+ * Tesseract OCR 客户端 — 封装 PDFBox 文字提取 + Tesseract OCR 识别
+ * <p>
+ * 文字型 PDF 直接用 PDFBox 提取，扫描件/图片型 PDF 自动走 Tesseract CLI OCR。
+ * 架构对标 {@link DeepSeekClient}：@Component 注入，@Value 配置，纯外部通信层。
  */
 @Slf4j
-public class PdfUtil {
+@Component
+public class TesseractClient {
 
-    /** OCR 触发阈值：PDFBox 提取文字少于该字符数时，自动走 OCR */
-    private static final int OCR_THRESHOLD = 20;
+    @Value("${tesseract.path}")
+    private String tesseractPath;
 
-    /** OCR 渲染 DPI（越高识别越准，但更慢） */
-    private static final int OCR_DPI = 300;
+    @Value("${tesseract.dpi:300}")
+    private int ocrDpi;
+
+    @Value("${tesseract.threshold:20}")
+    private int ocrThreshold;
+
+    @Value("${tesseract.languages:chi_sim+eng}")
+    private String ocrLanguages;
+
+    @Value("${tesseract.oem:3}")
+    private String ocrOem;
+
+    @Value("${tesseract.psm:6}")
+    private String ocrPsm;
 
     /**
      * 从 PDF 输入流中提取文字，文字过少时自动走 OCR
+     *
+     * @param inputStream PDF 文件输入流
+     * @return 提取出的文字内容
      */
-    public static String extractText(InputStream inputStream) throws IOException {
-        // 默认先尝试 PATH 中的 tesseract
-        return extractText(inputStream, "tesseract");
-    }
-
-    public static String extractText(InputStream inputStream, String tesseractPath) throws IOException {
+    public String extractText(InputStream inputStream) throws IOException {
         // PDFBox 不支持 mark/reset，先把流读成字节数组
         byte[] pdfBytes = inputStream.readAllBytes();
 
         // 第一步：PDFBox 直接提取
         String text = extractTextByPdfBox(new ByteArrayInputStream(pdfBytes));
-        if (text != null && text.trim().length() >= OCR_THRESHOLD) {
+        if (text != null && text.trim().length() >= ocrThreshold) {
             return text;
         }
 
         // 第二步：文字过少，尝试 OCR
         int textLen = text != null ? text.trim().length() : 0;
-        log.info("PDFBox 提取文字仅 {} 字符，低于阈值 {}，尝试 OCR", textLen, OCR_THRESHOLD);
-        String ocrText = extractTextByOcr(new ByteArrayInputStream(pdfBytes), tesseractPath);
+        log.info("PDFBox 提取文字仅 {} 字符，低于阈值 {}，尝试 OCR", textLen, ocrThreshold);
+        String ocrText = extractTextByOcr(new ByteArrayInputStream(pdfBytes));
         if (ocrText != null && ocrText.trim().length() > textLen) {
             log.info("OCR 识别成功: {} 字符 (PDFBox 仅 {} 字符)", ocrText.trim().length(), textLen);
             return ocrText;
@@ -59,9 +74,9 @@ public class PdfUtil {
     }
 
     /**
-     * PDFBox 直接提取文字
+     * PDFBox 直接提取文字（不涉及 OCR）
      */
-    private static String extractTextByPdfBox(InputStream inputStream) {
+    private String extractTextByPdfBox(InputStream inputStream) {
         try (PDDocument document = PDDocument.load(inputStream)) {
             PDFTextStripper stripper = new PDFTextStripper();
             stripper.setSortByPosition(true);
@@ -77,12 +92,10 @@ public class PdfUtil {
 
     /**
      * OCR 识别：PDFBox 渲染页面为图片 → Tesseract 识别文字
-     * 需要系统安装 Tesseract-OCR 并配置中文语言包
      */
-    private static String extractTextByOcr(InputStream inputStream, String tesseractPath) {
+    private String extractTextByOcr(InputStream inputStream) {
         Path tempDir = null;
         try {
-            // 创建临时目录
             tempDir = Files.createTempDirectory("pdf_ocr_");
 
             try (PDDocument document = PDDocument.load(inputStream)) {
@@ -91,14 +104,12 @@ public class PdfUtil {
                 StringBuilder allText = new StringBuilder();
 
                 for (int i = 0; i < pageCount; i++) {
-                    // 渲染页面为图片
-                    BufferedImage image = renderer.renderImageWithDPI(i, OCR_DPI, ImageType.RGB);
+                    BufferedImage image = renderer.renderImageWithDPI(i, ocrDpi, ImageType.RGB);
                     Path imagePath = tempDir.resolve("page_" + i + ".png");
                     ImageIO.write(image, "png", imagePath.toFile());
 
-                    // 调用 Tesseract
                     String outputBase = tempDir.resolve("ocr_page_" + i).toString();
-                    String pageText = runTesseract(tesseractPath, imagePath.toString(), outputBase);
+                    String pageText = runTesseract(imagePath.toString(), outputBase);
                     if (pageText != null && !pageText.trim().isEmpty()) {
                         allText.append(pageText).append("\n");
                     }
@@ -114,7 +125,6 @@ public class PdfUtil {
             log.error("PDF 渲染或 OCR 过程失败", e);
             return "";
         } finally {
-            // 清理临时文件
             if (tempDir != null) {
                 try {
                     Files.walk(tempDir)
@@ -132,13 +142,13 @@ public class PdfUtil {
      * @param outputBase 输出文件基础名（不加扩展名）
      * @return 识别出的文字，失败返回空串
      */
-    private static String runTesseract(String tesseractPath, String imagePath, String outputBase) {
+    private String runTesseract(String imagePath, String outputBase) {
         try {
             ProcessBuilder pb = new ProcessBuilder(
                     tesseractPath, imagePath, outputBase,
-                    "-l", "chi_sim+eng",
-                    "--oem", "3",
-                    "--psm", "6"
+                    "-l", ocrLanguages,
+                    "--oem", ocrOem,
+                    "--psm", ocrPsm
             );
             pb.redirectErrorStream(true);
             Process process = pb.start();
@@ -158,7 +168,7 @@ public class PdfUtil {
                 log.error("Tesseract 返回非 0 ({}): {}", exitCode, output);
             }
         } catch (IOException e) {
-            log.error("Tesseract 调用失败（请确认已安装 Tesseract-OCR 并添加到 PATH）: {}", e.getMessage());
+            log.error("Tesseract 调用失败（请确认已安装 Tesseract-OCR）: {}", e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.error("Tesseract 被中断");

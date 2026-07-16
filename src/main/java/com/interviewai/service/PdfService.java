@@ -2,12 +2,12 @@ package com.interviewai.service;
 
 import com.interviewai.common.BusinessException;
 import com.interviewai.common.ResultCode;
-import com.interviewai.utils.PdfUtil;
+import com.interviewai.utils.TesseractClient;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+import javax.annotation.Resource;
 import java.io.IOException;
 
 /**
@@ -17,8 +17,8 @@ import java.io.IOException;
 @Service
 public class PdfService {
 
-    @Value("${tesseract.path:tesseract}")
-    private String tesseractPath;
+    @Resource
+    private TesseractClient tesseractClient;
 
     /**
      * 上传并解析简历文件
@@ -42,7 +42,7 @@ public class PdfService {
             // PDF 文件 → PDFBox 提取文字，扫描件自动走 OCR
             if (lowerName.endsWith(".pdf")) {
                 log.info("解析 PDF 简历: {}", originalFilename);
-                String text = PdfUtil.extractText(file.getInputStream(), tesseractPath);
+                String text = tesseractClient.extractText(file.getInputStream());
                 if (text.trim().length() < 10) {
                     throw new BusinessException(ResultCode.FILE_OCR_EMPTY);
                 }

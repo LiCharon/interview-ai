@@ -50,3 +50,8 @@ deepseek:
 # Tesseract OCR 配置
 tesseract:
   path: E:/Tesseract/tesseract.exe
+  dpi: 300
+  threshold: 20
+  languages: chi_sim+eng
+  oem: 3
+  psm: 6
