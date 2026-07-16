@@ -61,6 +61,27 @@ public class AiService {
                     "AI 未生成题目，请检查 JD 和简历内容是否完整");
         }
 
+        // 第5步：逐题校验必填字段，防止 AI 返回半截对象导致下游 NPE
+        for (int i = 0; i < questions.size(); i++) {
+            JSONObject q = questions.getJSONObject(i);
+            if (q == null) {
+                log.error("AI 返回题目数组含 null 元素: index={}", i);
+                throw new BusinessException(ResultCode.AI_RESPONSE_FORMAT_ERROR,
+                        "AI 出题返回格式异常，请稍后重试");
+            }
+            String question = q.getStr("question");
+            String type = q.getStr("type");
+            Object expectedPoints = q.get("expectedPoints");
+            if (question == null || question.trim().isEmpty()
+                    || type == null || type.trim().isEmpty()
+                    || !(expectedPoints instanceof JSONArray) || ((JSONArray) expectedPoints).isEmpty()) {
+                log.error("AI 返回题目缺少必填字段: question={}, type={}, expectedPoints={}",
+                        question, type, expectedPoints);
+                throw new BusinessException(ResultCode.AI_RESPONSE_FORMAT_ERROR,
+                        "AI 出题返回格式异常，请稍后重试");
+            }
+        }
+
         log.info("AI 出题成功: 生成{}道题", questions.size());
         return questions;
     }
@@ -80,13 +101,24 @@ public class AiService {
         String aiResponse = deepSeekClient.chat(systemPrompt, userPrompt, 0.3);
         String jsonStr = DeepSeekClient.cleanJson(aiResponse);
 
+        JSONObject result;
         try {
-            return JSONUtil.parseObj(jsonStr);
+            result = JSONUtil.parseObj(jsonStr);
         } catch (Exception e) {
             log.error("AI 评分返回格式异常: {}", jsonStr);
             throw new BusinessException(ResultCode.AI_RESPONSE_FORMAT_ERROR,
                     "AI 评分返回格式异常，请稍后重试");
         }
+
+        // 校验评分在有效范围内，防止 AI 返回异常值（如 9999）污染面试报告
+        Integer totalScore = result.getInt("totalScore");
+        if (totalScore == null || totalScore < 0 || totalScore > 100) {
+            log.error("AI 评分超出有效范围: totalScore={}", totalScore);
+            throw new BusinessException(ResultCode.AI_RESPONSE_FORMAT_ERROR,
+                    "AI 评分结果异常，请稍后重试");
+        }
+
+        return result;
     }
 
     /**

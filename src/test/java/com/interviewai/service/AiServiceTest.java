@@ -1,6 +1,5 @@
 package com.interviewai.service;
 
-import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
 import com.interviewai.common.BusinessException;
 import com.interviewai.utils.DeepSeekClient;
@@ -40,30 +39,23 @@ class AiServiceTest {
     class GenerateQuestions {
 
         @Test
-        @DisplayName("AI 返回完整题目→解析成功：question/type/expectedPoints 缺一不可，"
-                + "缺失字段导致 InterviewServiceImpl.startInterview 存储空值、"
-                + "submitAnswer 评分时 expectedPoints 为 null 直接 NPE")
-        void rejectsAiOutputMissingRequiredFields() {
-            // AI 可能返回缺少 type 或 expectedPoints 的半截对象
+        @DisplayName("AI 返回缺少 question/type/expectedPoints→拒绝：InterviewServiceImpl.startInterview "
+                + "逐题 getStr/getJSONArray 取值后插入数据库，"
+                + "任一字段为 null 都导致 NPE 或数据库脏数据")
+        void rejectsQuestionMissingRequiredFields() {
             String partialJson = "["
                     + "{\"question\":\"说说你的项目\"},"  // 缺 type 和 expectedPoints
-                    + "{\"question\":\"\",\"type\":\"BEHAVIOR\",\"expectedPoints\":[\"沟通\"]}"
+                    + "{\"question\":\"Q2\",\"type\":\"BEHAVIOR\",\"expectedPoints\":[\"沟通\"]}"
                     + "]";
             when(deepSeekClient.chat(anyString(), anyString(), eq(0.7)))
                     .thenReturn(partialJson);
 
-            // 解析本身不抛异常——但下游 InterviewServiceImpl 会静默吞下 null
-            JSONArray result = aiService.generateQuestions(
+            assertThatThrownBy(() -> aiService.generateQuestions(
                     "Java", "字节", "MEDIUM", "DAILY_INTERN",
-                    3, List.of("Redis"), "JD...", "简历...");
-
-            // 这暴露了当前设计的脆弱性：AiService 不做字段级校验，
-            // 把风险传导给了 InterviewServiceImpl
-            assertThat(result).isNotNull();
-            assertThat(result.size()).isEqualTo(2);
-            // 不确定性显式暴露：第一个对象缺少 type/expectedPoints
-            assertThat(result.getJSONObject(0).getStr("type")).isNull();
-            assertThat(result.getJSONObject(0).get("expectedPoints")).isNull();
+                    3, List.of("Redis"), "JD...", "简历..."
+            ))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessageContaining("格式异常");
         }
 
         @Test
@@ -158,11 +150,35 @@ class AiServiceTest {
         }
 
         @Test
-        @DisplayName("AI 返回评分超出 0-100 范围→系统不拦截：当前实现直接透传 AI 返回值，"
-                + "submitAnswer 将其写入数据库，finishInterview 用它计算平均分——"
-                + "一个 9999 分的异常值会让最终报告总分完全失真。"
-                + "此测试暴露当前防御缺失，而非确认正确行为")
-        void exposesNoValidationOnOutOfRangeScore() {
+        @DisplayName("边界分 0 和 100 合法→0 分是答非所问的极端情况，"
+                + "100 分是完美回答，两者都是有效的评估结果不应被拦截")
+        void acceptsBoundaryScores() {
+            String score0 = "{"
+                    + "\"totalScore\":0,\"correctness\":0,\"depth\":0,\"expression\":0,"
+                    + "\"feedback\":\"回答完全错误\",\"supplement\":\"\","
+                    + "\"followUpQuestion\":null"
+                    + "}";
+            when(deepSeekClient.chat(anyString(), anyString(), eq(0.3)))
+                    .thenReturn(score0);
+            assertThatCode(() -> aiService.scoreAnswer("题?", "[]", "全错"))
+                    .doesNotThrowAnyException();
+
+            String score100 = "{"
+                    + "\"totalScore\":100,\"correctness\":40,\"depth\":30,\"expression\":30,"
+                    + "\"feedback\":\"完美\",\"supplement\":\"\","
+                    + "\"followUpQuestion\":null"
+                    + "}";
+            when(deepSeekClient.chat(anyString(), anyString(), eq(0.3)))
+                    .thenReturn(score100);
+            assertThatCode(() -> aiService.scoreAnswer("题?", "[]", "完美"))
+                    .doesNotThrowAnyException();
+        }
+
+        @Test
+        @DisplayName("AI 返回评分超出 0-100→拒绝：submitAnswer 将分数写入数据库，"
+                + "finishInterview 用它计算平均分——"
+                + "一个 9999 分的异常值会让最终报告总分完全失真")
+        void rejectsOutOfRangeScore() {
             String scoreJson = "{"
                     + "\"totalScore\":9999,\"correctness\":5000,\"depth\":3000,"
                     + "\"expression\":1999,\"feedback\":\"异常高分\","
@@ -171,11 +187,9 @@ class AiServiceTest {
             when(deepSeekClient.chat(anyString(), anyString(), eq(0.3)))
                     .thenReturn(scoreJson);
 
-            JSONObject result = aiService.scoreAnswer("题?", "[]", "答。");
-
-            // 不确定性显式暴露：当前代码不校验分数范围
-            assertThat(result.getInt("totalScore")).isEqualTo(9999);
-            // TODO: 业务应在此层或 InterviewServiceImpl 层添加 0-100 范围校验
+            assertThatThrownBy(() -> aiService.scoreAnswer("题?", "[]", "答。"))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessageContaining("评分结果异常");
         }
     }
 
