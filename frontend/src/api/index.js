@@ -26,9 +26,11 @@ request.interceptors.response.use(
     // 如果后端返回的 code 不是 200，视为业务错误
     if (res.code !== 200) {
       ElMessage.error(res.message || '请求失败')
-      // 401 未登录 → 跳转登录页
-      if (res.code === 401) {
+      // 401 未登录 / 1004 Token过期 → 清除登录状态，跳转登录页
+      if (res.code === 401 || res.code === 1004) {
         localStorage.removeItem('token')
+        localStorage.removeItem('username')
+        localStorage.removeItem('userId')
         window.location.href = '/login'
       }
       return Promise.reject(new Error(res.message))
@@ -36,7 +38,22 @@ request.interceptors.response.use(
     return res
   },
   error => {
-    ElMessage.error('网络异常，请稍后重试')
+    if (error.response) {
+      const { status, data } = error.response
+      // HTTP 401 → 清除登录状态，跳转登录页
+      if (status === 401) {
+        localStorage.removeItem('token')
+        localStorage.removeItem('username')
+        localStorage.removeItem('userId')
+        window.location.href = '/login'
+        return Promise.reject(error)
+      }
+      ElMessage.error(data?.message || `请求失败 (${status})`)
+    } else if (error.code === 'ECONNABORTED') {
+      ElMessage.error('请求超时，请稍后重试')
+    } else {
+      ElMessage.error('网络异常，请检查网络连接')
+    }
     return Promise.reject(error)
   }
 )
