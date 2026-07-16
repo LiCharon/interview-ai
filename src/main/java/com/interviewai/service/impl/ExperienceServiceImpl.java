@@ -103,6 +103,6 @@ public class ExperienceServiceImpl implements ExperienceService {
         return experienceMapper.selectList(
                 new LambdaQueryWrapper<InterviewExperience>()
                         .orderByDesc(InterviewExperience::getViewCount)
-                        .last("LIMIT " + limit));
+                        .last("LIMIT " + limit));  // limit 来自 @RequestParam int，无注入风险
     }
 }

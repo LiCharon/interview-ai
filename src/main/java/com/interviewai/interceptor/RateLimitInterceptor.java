@@ -50,13 +50,13 @@ public class RateLimitInterceptor implements HandlerInterceptor {
         // 构建 Redis Key: rate_limit:{业务key}:{userId}
         String redisKey = "rate_limit:" + rateLimit.key() + ":" + userId;
 
+        // 先原子性地创建 key 并设置过期时间（SET NX EX）
+        // 即使后续 increment 前崩溃，key 也有 TTL，不会永久锁定用户
+        redisTemplate.opsForValue()
+                .setIfAbsent(redisKey, 0, rateLimit.time(), rateLimit.timeUnit());
+
         // 自增计数
         Long count = redisTemplate.opsForValue().increment(redisKey);
-
-        // 第一次访问，设置过期时间（即限流窗口）
-        if (count != null && count == 1) {
-            redisTemplate.expire(redisKey, rateLimit.time(), rateLimit.timeUnit());
-        }
 
         // 判断是否超限
         if (count != null && count > rateLimit.count()) {

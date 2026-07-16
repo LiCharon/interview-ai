@@ -7,15 +7,19 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
 import javax.annotation.Resource;
+import javax.validation.constraints.Max;
+import javax.validation.constraints.Min;
 import java.util.Map;
 
 /**
  * 面经控制器
  */
 @Slf4j
+@Validated
 @RestController
 @RequestMapping("/api/experience")
 @Tag(name = "面经模块", description = "面经知识库：搜索、浏览、录入")
@@ -29,8 +33,8 @@ public class ExperienceController {
     public Result<Object> list(
             @Parameter(description = "公司名（可选）") @RequestParam(required = false) String company,
             @Parameter(description = "岗位（可选）") @RequestParam(required = false) String position,
-            @Parameter(description = "页码") @RequestParam(defaultValue = "1") int page,
-            @Parameter(description = "每页大小") @RequestParam(defaultValue = "10") int size) {
+            @Parameter(description = "页码") @RequestParam(defaultValue = "1") @Min(1) int page,
+            @Parameter(description = "每页大小") @RequestParam(defaultValue = "10") @Min(1) @Max(100) int size) {
         return Result.success(experienceService.list(company, position, page, size));
     }
 
@@ -43,7 +47,7 @@ public class ExperienceController {
 
     @PostMapping
     @Operation(summary = "录入面经", description = "添加一篇面经（管理员功能）")
-    public Result<Void> create(@RequestBody InterviewExperience experience) {
+    public Result<Void> create(@Validated @RequestBody InterviewExperience experience) {
         experienceService.create(experience);
         return Result.success("面经录入成功", null);
     }
@@ -59,7 +63,7 @@ public class ExperienceController {
     @GetMapping("/hot")
     @Operation(summary = "热门面经", description = "获取浏览数最高的面经")
     public Result<Object> getHot(
-            @Parameter(description = "条数") @RequestParam(defaultValue = "10") int limit) {
+            @Parameter(description = "条数") @RequestParam(defaultValue = "10") @Min(1) @Max(50) int limit) {
         return Result.success(experienceService.getHot(limit));
     }
 }

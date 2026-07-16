@@ -39,9 +39,8 @@ public class JwtInterceptor implements HandlerInterceptor {
             token = token.substring(7);
         }
 
-        if (!jwtUtil.validateToken(token)) {
-            throw new BusinessException(ResultCode.TOKEN_INVALID);
-        }
+        // validateToken 无效时会直接抛出 BusinessException，区分过期/格式/签名错误
+        jwtUtil.validateToken(token);
 
         // 将用户信息存入 request 属性，方便 Controller 获取
         request.setAttribute("userId", jwtUtil.getUserId(token));

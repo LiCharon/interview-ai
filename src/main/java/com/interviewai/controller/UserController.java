@@ -3,6 +3,7 @@ package com.interviewai.controller;
 import com.interviewai.common.Result;
 import com.interviewai.dto.request.LoginRequest;
 import com.interviewai.dto.request.RegisterRequest;
+import com.interviewai.dto.request.UpdateUserRequest;
 import com.interviewai.dto.response.LoginResponse;
 import com.interviewai.service.UserService;
 import com.interviewai.vo.UserVO;
@@ -14,7 +15,6 @@ import org.springframework.web.bind.annotation.*;
 
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
-import java.util.Map;
 
 /**
  * 用户控制器
@@ -53,13 +53,9 @@ public class UserController {
     @PutMapping("/info")
     @Operation(summary = "修改个人信息")
     public Result<Void> updateInfo(HttpServletRequest request,
-                                    @RequestBody Map<String, String> body) {
+                                    @Validated @RequestBody UpdateUserRequest req) {
         Long userId = (Long) request.getAttribute("userId");
-        userService.updateProfile(
-                userId,
-                body.get("nickname"),
-                body.get("email"),
-                body.get("targetPosition"));
+        userService.updateProfile(userId, req.getNickname(), req.getEmail(), req.getTargetPosition());
         return Result.success("更新成功", null);
     }
 }

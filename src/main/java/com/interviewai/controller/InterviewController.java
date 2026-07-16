@@ -18,12 +18,15 @@ import org.springframework.web.bind.annotation.*;
 
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
+import javax.validation.constraints.Max;
+import javax.validation.constraints.Min;
 import java.util.Map;
 
 /**
  * 面试控制器 — 模拟面试的核心 API
  */
 @Slf4j
+@Validated
 @RestController
 @RequestMapping("/api/interview")
 @Tag(name = "面试模块", description = "AI 模拟面试：创建面试、作答、评分、报告")
@@ -94,8 +97,8 @@ public class InterviewController {
     @Operation(summary = "面试历史", description = "分页查询当前用户的面试记录列表")
     public Result<Object> getHistory(
             HttpServletRequest request,
-            @Parameter(description = "页码") @RequestParam(defaultValue = "1") int page,
-            @Parameter(description = "每页大小") @RequestParam(defaultValue = "10") int size) {
+            @Parameter(description = "页码") @RequestParam(defaultValue = "1") @Min(1) int page,
+            @Parameter(description = "每页大小") @RequestParam(defaultValue = "10") @Min(1) @Max(100) int size) {
         Long userId = (Long) request.getAttribute("userId");
         return Result.success(interviewService.getHistory(userId, page, size));
     }
@@ -116,6 +119,7 @@ public class InterviewController {
 
     @GetMapping("/jd-search")
     @Operation(summary = "AI 生成模拟JD", description = "输入公司+岗位，AI 根据公开知识生成一份模拟岗位JD")
+    @RateLimit(key = "jd_search", count = 20, time = 1, message = "JD生成频率过高，请稍后再试")
     public Result<Map<String, String>> jdSearch(
             @Parameter(description = "公司名") @RequestParam String company,
             @Parameter(description = "岗位") @RequestParam String position,

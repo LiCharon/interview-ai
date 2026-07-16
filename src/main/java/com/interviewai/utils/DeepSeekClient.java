@@ -92,15 +92,8 @@ public class DeepSeekClient {
             if (response.getStatus() != 200) {
                 String errorBody = response.body();
                 log.error("DeepSeek API 返回错误: status={}, body={}", response.getStatus(), errorBody);
-                String errorMsg = "AI服务返回错误，状态码: " + response.getStatus();
-                try {
-                    JSONObject errorJson = JSONUtil.parseObj(errorBody);
-                    JSONObject err = errorJson.getJSONObject("error");
-                    if (err != null && err.getStr("message") != null) {
-                        errorMsg = err.getStr("message");
-                    }
-                } catch (Exception ignored) {}
-                throw new BusinessException(ResultCode.AI_ERROR, errorMsg);
+                // 不将上游错误消息转发给客户端，避免信息泄露
+                throw new BusinessException(ResultCode.AI_ERROR);
             }
 
             String responseBody = response.body();

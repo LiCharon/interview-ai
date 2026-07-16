@@ -1,8 +1,8 @@
 package com.interviewai.utils;
 
-import io.jsonwebtoken.Claims;
-import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.SignatureAlgorithm;
+import com.interviewai.common.BusinessException;
+import com.interviewai.common.ResultCode;
+import io.jsonwebtoken.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -57,14 +57,19 @@ public class JwtUtil {
     }
 
     /**
-     * 校验 Token 是否有效
+     * 校验 Token 是否有效，区分具体失败原因
+     *
+     * @throws BusinessException 区分过期、格式错误、签名失败
      */
-    public boolean validateToken(String token) {
+    public void validateToken(String token) {
         try {
             parseToken(token);
-            return true;
-        } catch (Exception e) {
-            return false;
+        } catch (ExpiredJwtException e) {
+            throw new BusinessException(ResultCode.TOKEN_INVALID, "登录已过期，请重新登录");
+        } catch (MalformedJwtException | UnsupportedJwtException | IllegalArgumentException e) {
+            throw new BusinessException(ResultCode.TOKEN_INVALID, "Token格式错误");
+        } catch (SignatureException e) {
+            throw new BusinessException(ResultCode.TOKEN_INVALID, "Token签名验证失败");
         }
     }
 
