@@ -71,6 +71,7 @@ public class InterviewController {
 
     @PostMapping("/{recordId}/finish")
     @Operation(summary = "结束面试", description = "结束当前面试，AI 生成完整评估报告")
+    @RateLimit(key = "interview_finish", count = 10, time = 1, message = "操作过快，请稍后再试")
     public Result<Map<String, Object>> finishInterview(
             HttpServletRequest request,
             @Parameter(description = "面试记录ID") @PathVariable Long recordId) {
@@ -107,6 +108,7 @@ public class InterviewController {
 
     @DeleteMapping("/{recordId}")
     @Operation(summary = "删除面试记录", description = "删除指定面试记录及其所有题目")
+    @RateLimit(key = "interview_delete", count = 5, time = 1, message = "删除操作过快，请稍后再试")
     public Result<Void> deleteInterview(
             HttpServletRequest request,
             @Parameter(description = "面试记录ID") @PathVariable Long recordId) {

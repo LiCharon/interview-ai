@@ -51,6 +51,7 @@
 
 <script setup>
 import { ref, computed } from 'vue'
+import { marked } from 'marked'
 import NavBar from '../components/NavBar.vue'
 import { getExperienceList, searchExperience, getExperienceDetail } from '../api/experience'
 
@@ -63,21 +64,12 @@ const detail = ref({})
 
 const aiSummaryHtml = computed(() => {
   if (!aiSummary.value) return ''
-  return aiSummary.value
-    .replace(/## (.+)/g, '<h2>$1</h2>')
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/- (.+)/g, '<li>$1</li>')
-    .replace(/\n\n/g, '</p><p>')
-    .replace(/\n/g, '<br>')
+  return marked.parse(aiSummary.value)
 })
 
 const detailContent = computed(() => {
   if (!detail.value.content) return ''
-  return detail.value.content
-    .replace(/## (.+)/g, '<h2>$1</h2>')
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/- (.+)/g, '<li>$1</li>')
-    .replace(/\n/g, '<br>')
+  return marked.parse(detail.value.content)
 })
 
 async function handleSearch() {

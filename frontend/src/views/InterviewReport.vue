@@ -91,6 +91,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { getInterviewDetail } from '../api/interview'
+import { marked } from 'marked'
 import NavBar from '../components/NavBar.vue'
 
 const route = useRoute()
@@ -112,14 +113,7 @@ const levelText = computed(() => {
 
 const renderedReport = computed(() => {
   if (!detail.value.report) return ''
-  // 简单 Markdown 转 HTML
-  return detail.value.report
-    .replace(/## (.+)/g, '<h2>$1</h2>')
-    .replace(/### (.+)/g, '<h3>$1</h3>')
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/- (.+)/g, '<li>$1</li>')
-    .replace(/\n\n/g, '</p><p>')
-    .replace(/\n/g, '<br>')
+  return marked.parse(detail.value.report)
 })
 
 onMounted(async () => {

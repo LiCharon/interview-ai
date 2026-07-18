@@ -1,5 +1,6 @@
 package com.interviewai.controller;
 
+import com.interviewai.annotation.RateLimit;
 import com.interviewai.common.Result;
 import com.interviewai.entity.InterviewExperience;
 import com.interviewai.service.ExperienceService;
@@ -13,6 +14,7 @@ import org.springframework.web.bind.annotation.*;
 import javax.annotation.Resource;
 import javax.validation.constraints.Max;
 import javax.validation.constraints.Min;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -46,7 +48,8 @@ public class ExperienceController {
     }
 
     @PostMapping
-    @Operation(summary = "录入面经", description = "添加一篇面经（管理员功能）")
+    @Operation(summary = "录入面经", description = "添加一篇面经（需登录）")
+    @RateLimit(key = "experience_create", count = 5, time = 1, message = "录入频率过高，请稍后再试")
     public Result<Void> create(@Validated @RequestBody InterviewExperience experience) {
         experienceService.create(experience);
         return Result.success("面经录入成功", null);
@@ -62,7 +65,7 @@ public class ExperienceController {
 
     @GetMapping("/hot")
     @Operation(summary = "热门面经", description = "获取浏览数最高的面经")
-    public Result<Object> getHot(
+    public Result<List<InterviewExperience>> getHot(
             @Parameter(description = "条数") @RequestParam(defaultValue = "10") @Min(1) @Max(50) int limit) {
         return Result.success(experienceService.getHot(limit));
     }

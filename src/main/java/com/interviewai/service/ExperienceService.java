@@ -3,6 +3,7 @@ package com.interviewai.service;
 import com.interviewai.common.PageResult;
 import com.interviewai.entity.InterviewExperience;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -33,5 +34,5 @@ public interface ExperienceService {
     /**
      * 热门面经 Top N
      */
-    Object getHot(int limit);
+    List<InterviewExperience> getHot(int limit);
 }

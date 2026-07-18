@@ -99,7 +99,7 @@ public class ExperienceServiceImpl implements ExperienceService {
     }
 
     @Override
-    public Object getHot(int limit) {
+    public List<InterviewExperience> getHot(int limit) {
         return experienceMapper.selectList(
                 new LambdaQueryWrapper<InterviewExperience>()
                         .orderByDesc(InterviewExperience::getViewCount)
