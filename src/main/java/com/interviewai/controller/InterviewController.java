@@ -18,9 +18,13 @@ import org.springframework.web.bind.annotation.*;
 
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
 import javax.validation.constraints.Max;
 import javax.validation.constraints.Min;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
  * 面试控制器 — 模拟面试的核心 API
@@ -78,6 +82,70 @@ public class InterviewController {
         Long userId = (Long) request.getAttribute("userId");
         String report = interviewService.finishInterview(userId, recordId);
         return Result.success(Map.of("report", report, "message", "面试报告已生成"));
+    }
+
+    // ========== 3.5 流式结束面试（SSE） ==========
+
+    @PostMapping("/{recordId}/finish-stream")
+    @Operation(summary = "流式结束面试", description = "结束面试，AI 边生成报告边通过 SSE 推送给前端，实现打字机效果")
+    @RateLimit(key = "interview_finish", count = 10, time = 1, message = "操作过快，请稍后再试")
+    public SseEmitter finishInterviewStream(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            @Parameter(description = "面试记录ID") @PathVariable Long recordId) {
+        Long userId = (Long) request.getAttribute("userId");
+
+        // 关键：设置响应缓冲区为 0，确保每个 SSE 事件立即推送到客户端
+        // 否则 Tomcat 默认 8KB 缓冲区会导致小数据块被合并
+        response.setBufferSize(0);
+        // 告诉中间代理不要缓冲 SSE 响应
+        response.setHeader("X-Accel-Buffering", "no");
+        response.setHeader("Cache-Control", "no-cache, no-transform");
+
+        // 超时时间设为 2 分钟（AI 生成报告最长可能 60 秒）
+        SseEmitter emitter = new SseEmitter(120_000L);
+
+        // 先发一个心跳事件，确认 SSE 连接已建立
+        CompletableFuture.runAsync(() -> {
+            try {
+                // 发送初始连接确认事件
+                emitter.send(SseEmitter.event()
+                        .name("connected")
+                        .data("SSE 连接已建立，开始生成报告..."));
+
+                String avgScore = interviewService.finishInterviewStream(
+                        userId, recordId,
+                        chunk -> {
+                            // 每收到一段文本就推送给前端
+                            try {
+                                emitter.send(SseEmitter.event()
+                                        .name("content")
+                                        .data(chunk));
+                            } catch (Exception e) {
+                                // 前端断开连接时忽略
+                            }
+                        });
+
+                // 报告生成完毕，发送完成事件
+                emitter.send(SseEmitter.event()
+                        .name("done")
+                        .data(Map.of("avgScore", avgScore, "message", "报告生成完成")));
+                emitter.complete();
+
+            } catch (Exception e) {
+                log.error("流式生成报告失败: recordId={}", recordId, e);
+                try {
+                    emitter.send(SseEmitter.event()
+                            .name("error")
+                            .data(Map.of("message", e.getMessage() != null ? e.getMessage() : "报告生成失败")));
+                    emitter.completeWithError(e);
+                } catch (Exception ignored) {
+                    emitter.completeWithError(e);
+                }
+            }
+        });
+
+        return emitter;
     }
 
     // ========== 4. 查看面试详情 ==========

@@ -27,6 +27,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -220,6 +221,78 @@ public class InterviewServiceImpl implements InterviewService {
         log.info("面试结束，报告生成完成: recordId={}, avgScore={}", recordId, record.getTotalScore());
 
         return report;
+    }
+
+    // ==================== 3.5 流式结束面试（SSE） ====================
+
+    /**
+     * 流式结束面试 — 边生成报告边推送给前端
+     * <p>
+     * 与 finishInterview 的区别：AI 报告通过 onChunk 回调实时推送，
+     * 前端不需要等 30 秒，立刻能看到报告逐字生成。
+     *
+     * @param onChunk 每生成一段文字就回调一次（给 SSE 推送用）
+     * @return 完成后的平均分字符串（给 SSE done 事件用）
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public String finishInterviewStream(Long userId, Long recordId,
+                                        Consumer<String> onChunk) {
+        // Step 1: 校验
+        InterviewRecord record = getRecordWithCheck(recordId, userId);
+        if ("COMPLETED".equals(record.getStatus())) {
+            throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
+        }
+
+        // Step 2: 查询所有题目
+        List<InterviewQuestion> questions = questionMapper.selectList(
+                new LambdaQueryWrapper<InterviewQuestion>()
+                        .eq(InterviewQuestion::getRecordId, recordId)
+                        .orderByAsc(InterviewQuestion::getQuestionOrder));
+
+        // Step 3: 汇总 Q&A
+        JSONArray questionsJson = new JSONArray();
+        BigDecimal totalScore = BigDecimal.ZERO;
+        int answeredCount = 0;
+
+        for (InterviewQuestion q : questions) {
+            JSONObject item = new JSONObject();
+            item.put("question", q.getQuestion());
+            item.put("type", q.getQuestionType());
+            item.put("answer", q.getUserAnswer() != null ? q.getUserAnswer() : "未作答");
+            item.put("score", q.getScore());
+            item.put("feedback", q.getFeedback());
+            questionsJson.add(item);
+
+            if (q.getScore() != null) {
+                totalScore = totalScore.add(q.getScore());
+                answeredCount++;
+            }
+        }
+
+        // Step 4: 流式生成报告
+        String report = aiService.generateReportStream(
+                record.getPosition(),
+                record.getCompany(),
+                record.getDifficulty(),
+                record.getJobType(),
+                questionsJson.toString(),
+                onChunk  // 每生成一段文字就回调，由 Controller 推送给前端
+        );
+
+        // Step 5: 保存
+        BigDecimal avgScore = answeredCount > 0
+                ? totalScore.divide(new BigDecimal(answeredCount), 2, BigDecimal.ROUND_HALF_UP)
+                : BigDecimal.ZERO;
+
+        record.setReport(report);
+        record.setTotalScore(avgScore);
+        record.setStatus("COMPLETED");
+        record.setFinishedAt(LocalDateTime.now());
+
+        recordMapper.updateById(record);
+        log.info("流式面试报告生成完成: recordId={}, avgScore={}", recordId, avgScore);
+
+        return avgScore.toString();
     }
 
     // ==================== 4. 查看面试详情 ====================

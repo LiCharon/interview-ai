@@ -12,8 +12,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * DeepSeek API 客户端 — HTTP 调用封装
@@ -118,6 +122,109 @@ public class DeepSeekClient {
             log.error("DeepSeek API 调用异常", e);
             throw new BusinessException(ResultCode.AI_TIMEOUT, "AI服务调用超时或网络异常");
         }
+    }
+
+    /**
+     * 流式调用 DeepSeek API — 边生成边推送
+     * <p>
+     * DeepSeek 兼容 OpenAI 的 SSE 流式格式：
+     * data: {"choices":[{"delta":{"content":"文"}}]}
+     * data: {"choices":[{"delta":{"content":"本"}}]}
+     * ...
+     * data: [DONE]
+     * <p>
+     * 每收到一个 token 就调用 onChunk 回调，前端可以逐字渲染。
+     *
+     * @param systemPrompt 系统提示词
+     * @param userPrompt   用户提示词
+     * @param temperature  温度 (0-2)
+     * @param onChunk      每收到一段文字就触发一次
+     * @return 完整的 AI 回复文本
+     */
+    public String chatStream(String systemPrompt, String userPrompt, double temperature,
+                             Consumer<String> onChunk) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("model", model);
+        body.put("stream", true);  // 开启流式
+
+        JSONArray messages = new JSONArray();
+        JSONObject systemMsg = new JSONObject();
+        systemMsg.put("role", "system");
+        systemMsg.put("content", systemPrompt);
+        messages.add(systemMsg);
+
+        JSONObject userMsg = new JSONObject();
+        userMsg.put("role", "user");
+        userMsg.put("content", userPrompt);
+        messages.add(userMsg);
+
+        body.put("messages", messages);
+        body.put("temperature", temperature);
+
+        String url = baseUrl + "/v1/chat/completions";
+        log.info("DeepSeek 流式调用: model={}, promptLength={}", model, userPrompt.length());
+
+        StringBuilder fullContent = new StringBuilder();
+
+        try (HttpResponse response = HttpRequest.post(url)
+                .header("Authorization", "Bearer " + apiKey)
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream")
+                .body(JSONUtil.toJsonStr(body))
+                .timeout(timeout)
+                .execute()) {
+
+            if (response.getStatus() != 200) {
+                String errorBody = response.body();
+                log.error("DeepSeek 流式 API 返回错误: status={}, body={}", response.getStatus(), errorBody);
+                throw new BusinessException(ResultCode.AI_ERROR);
+            }
+
+            // 逐行读取 SSE 流
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(response.bodyStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    // SSE 格式：每行以 "data: " 开头，空行表示一个事件结束
+                    if (line.startsWith("data: ")) {
+                        String data = line.substring(6).trim();
+
+                        // 结束标记
+                        if ("[DONE]".equals(data)) {
+                            log.info("DeepSeek 流式调用完成: totalLength={}", fullContent.length());
+                            break;
+                        }
+
+                        try {
+                            JSONObject chunk = JSONUtil.parseObj(data);
+                            JSONArray choices = chunk.getJSONArray("choices");
+                            if (choices != null && !choices.isEmpty()) {
+                                JSONObject delta = choices.getJSONObject(0)
+                                        .getJSONObject("delta");
+                                if (delta != null) {
+                                    String content = delta.getStr("content");
+                                    if (content != null && !content.isEmpty()) {
+                                        fullContent.append(content);
+                                        onChunk.accept(content);  // 推送给调用方
+                                    }
+                                }
+                            }
+                        } catch (Exception e) {
+                            // 个别 chunk 解析失败不影响整体（可能是非标准字段）
+                            log.debug("SSE chunk 解析跳过: {}", data);
+                        }
+                    }
+                }
+            }
+
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            log.error("DeepSeek 流式调用异常", e);
+            throw new BusinessException(ResultCode.AI_TIMEOUT, "AI服务调用超时或网络异常");
+        }
+
+        return fullContent.toString();
     }
 
     /**

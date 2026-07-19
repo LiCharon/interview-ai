@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * AI 服务 — 封装所有与 DeepSeek 的交互逻辑
@@ -122,7 +123,7 @@ public class AiService {
     }
 
     /**
-     * 生成面试报告
+     * 生成面试报告（同步版本）
      *
      * @param position      面试岗位
      * @param company       目标公司
@@ -139,6 +140,26 @@ public class AiService {
                 position, company, difficulty, jobType, questionsJson);
 
         return deepSeekClient.chat(systemPrompt, userPrompt, 0.5);
+    }
+
+    /**
+     * 流式生成面试报告 — 边生成边推送给前端
+     * <p>
+     * 报告是 Markdown 格式，天然适合流式输出：每生成一个 token 就回调一次，
+     * 前端可以逐字渲染，实现 ChatGPT 般的打字机效果。
+     *
+     * @param onChunk 每生成一段文字就回调一次
+     * @return 完整的报告文本（生成结束后保存到数据库用）
+     */
+    public String generateReportStream(String position, String company,
+                                        String difficulty, String jobType,
+                                        String questionsJson,
+                                        Consumer<String> onChunk) {
+        String systemPrompt = PromptTemplate.buildReportSystemPrompt();
+        String userPrompt = PromptTemplate.buildReportUserPrompt(
+                position, company, difficulty, jobType, questionsJson);
+
+        return deepSeekClient.chatStream(systemPrompt, userPrompt, 0.5, onChunk);
     }
 
     /**
@@ -166,5 +187,72 @@ public class AiService {
     public String generateJd(String company, String position, String jobType) {
         String userPrompt = PromptTemplate.buildJdSearchPrompt(company, position, jobType);
         return deepSeekClient.chat("你是一个专业的HR，擅长撰写岗位描述。", userPrompt, 0.7);
+    }
+
+    // ==================== 知识库 AI 能力 ====================
+
+    /**
+     * AI 自动打标签
+     *
+     * @return 标签数组 JSON（如 ["Java","HashMap","源码"]）
+     */
+    public JSONArray autoTag(String title, String content) {
+        String systemPrompt = PromptTemplate.buildAutoTagSystemPrompt();
+        String userPrompt = PromptTemplate.buildAutoTagUserPrompt(title, content);
+        String aiResponse = deepSeekClient.chat(systemPrompt, userPrompt, 0.3);
+
+        String jsonStr = DeepSeekClient.cleanJson(aiResponse);
+        try {
+            return JSONUtil.parseArray(jsonStr);
+        } catch (Exception e) {
+            log.error("AI 打标签返回格式异常: {}", jsonStr);
+            return new JSONArray();
+        }
+    }
+
+    /**
+     * AI 生成笔记摘要
+     *
+     * @return 100-200 字摘要文本
+     */
+    public String summarize(String content) {
+        String systemPrompt = PromptTemplate.buildSummarizeSystemPrompt();
+        String userPrompt = PromptTemplate.buildSummarizeUserPrompt(content);
+        return deepSeekClient.chat(systemPrompt, userPrompt, 0.3);
+    }
+
+    /**
+     * RAG 搜索 AI 总结
+     *
+     * @param keyword        用户搜索词
+     * @param topResultsJson Top K 结果 JSON（含 similarityScore）
+     * @return Markdown 格式搜索总结
+     */
+    public String ragSearchSummary(String keyword, String topResultsJson) {
+        String systemPrompt = PromptTemplate.buildRagSearchSummarySystemPrompt();
+        String userPrompt = PromptTemplate.buildRagSearchSummaryUserPrompt(keyword, topResultsJson);
+        return deepSeekClient.chat(systemPrompt, userPrompt, 0.5);
+    }
+
+    /**
+     * 关联知识发现
+     *
+     * @param title          当前笔记标题
+     * @param content        当前笔记内容
+     * @param candidatesJson 候选笔记 JSON
+     * @return 关联笔记数组 [{id, reason}]
+     */
+    public JSONArray discoverRelated(String title, String content, String candidatesJson) {
+        String systemPrompt = "你是一个知识管理专家，擅长发现知识点之间的关联。只返回JSON数组。";
+        String userPrompt = PromptTemplate.buildRelatedKnowledgeUserPrompt(title, content, candidatesJson);
+        String aiResponse = deepSeekClient.chat(systemPrompt, userPrompt, 0.3);
+
+        String jsonStr = DeepSeekClient.cleanJson(aiResponse);
+        try {
+            return JSONUtil.parseArray(jsonStr);
+        } catch (Exception e) {
+            log.error("AI 关联发现返回格式异常: {}", jsonStr);
+            return new JSONArray();
+        }
     }
 }

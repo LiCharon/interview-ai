@@ -43,3 +43,113 @@ export function uploadResume(file) {
     headers: { 'Content-Type': 'multipart/form-data' }
   })
 }
+
+/**
+ * 流式结束面试（SSE）— AI 边生成报告边逐字推送给前端
+ *
+ * @param {number} recordId 面试记录ID
+ * @param {function} onContent 每收到一段文字时回调 (text: string) => void
+ * @param {function} onDone 生成完成时回调 (data: {avgScore, message}) => void
+ * @param {function} onError 出错时回调 (data: {message}) => void
+ * @returns {AbortController} 可用于取消请求
+ */
+export function finishInterviewStream(recordId, onContent, onDone, onError) {
+  const token = localStorage.getItem('token')
+  const controller = new AbortController()
+
+  fetch(`/api/interview/${recordId}/finish-stream`, {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${token}`,
+      'Accept': 'text/event-stream'
+    },
+    signal: controller.signal
+  }).then(async response => {
+    if (!response.ok) {
+      const text = await response.text()
+      let msg = text
+      try {
+        const err = JSON.parse(text)
+        msg = err.message || text
+      } catch {}
+      onError({ message: msg })
+      return
+    }
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let currentEvent = ''
+    // 内容队列：用微延迟渲染实现逐字打字机效果
+    const contentQueue = []
+    let flushing = false
+
+    // 异步逐条消费内容队列，让浏览器有时间重新渲染
+    async function flushQueue() {
+      flushing = true
+      while (contentQueue.length > 0) {
+        const text = contentQueue.shift()
+        onContent(text)
+        // 每 5ms 渲染一个 token，约等于 200 字/秒，接近打字机效果
+        await new Promise(r => setTimeout(r, 5))
+      }
+      flushing = false
+    }
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+
+        buffer += decoder.decode(value, { stream: true })
+
+        // 按行解析 SSE
+        const lines = buffer.split('\n')
+        // 最后一行可能不完整，保留到下次
+        buffer = lines.pop() || ''
+
+        for (const line of lines) {
+          if (line.startsWith('event:')) {
+            currentEvent = line.substring(6).trim()
+          } else if (line.startsWith('data:')) {
+            const data = line.substring(5).trim()
+            if (currentEvent === 'content') {
+              // 内容事件：加入队列，异步渲染
+              contentQueue.push(data)
+              if (!flushing) {
+                flushQueue()
+              }
+            } else if (currentEvent === 'done') {
+              // 等队列清空后再标记完成
+              while (contentQueue.length > 0 || flushing) {
+                await new Promise(r => setTimeout(r, 10))
+              }
+              try {
+                onDone(JSON.parse(data))
+              } catch {
+                onDone({ message: '完成' })
+              }
+            } else if (currentEvent === 'error') {
+              try {
+                onError(JSON.parse(data))
+              } catch {
+                onError({ message: data })
+              }
+            }
+            // connected 事件忽略（仅用于确认连接建立）
+          }
+        }
+      }
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        onError({ message: '流式读取中断: ' + err.message })
+      }
+    }
+  }).catch(err => {
+    if (err.name !== 'AbortError') {
+      onError({ message: '网络请求失败: ' + err.message })
+    }
+  })
+
+  return controller
+}

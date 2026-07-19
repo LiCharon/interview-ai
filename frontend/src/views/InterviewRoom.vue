@@ -16,10 +16,14 @@
         </span>
       </div>
       <div class="header-right">
-        <el-button v-if="allAnswered && detail.status === 'IN_PROGRESS'"
-                   type="success" :loading="finishing" :disabled="finishing"
+        <el-button v-if="allAnswered && detail.status === 'IN_PROGRESS' && !streamingDone"
+                   type="success" :loading="generatingReport" :disabled="generatingReport"
                    @click="handleFinish">
-          {{ finishing ? '正在生成报告，请稍候...' : '结束面试，生成报告' }}
+          {{ generatingReport ? '正在生成报告，请稍候...' : '结束面试，生成报告' }}
+        </el-button>
+        <el-button v-if="streamingDone" type="primary"
+                   @click="$router.push(`/interview/${recordId}/report`)">
+          查看完整报告
         </el-button>
       </div>
     </div>
@@ -109,14 +113,32 @@
     <div class="room-body" v-else-if="loading">
       <el-skeleton :rows="8" animated />
     </div>
+
+    <!-- 流式报告区（SSE） -->
+    <div class="room-body" v-if="streamingReportText || generatingReport">
+      <div class="card streaming-report">
+        <h4 v-if="!streamingDone">
+          <span class="pulse-dot"></span> AI 正在生成面试报告...
+        </h4>
+        <h4 v-else>✅ 面试报告已生成</h4>
+        <div class="report-content" v-if="streamingReportText">
+          <div class="ai-content" v-html="renderedStreamingReport"></div>
+          <span class="cursor-blink" v-if="!streamingDone">|</span>
+        </div>
+        <div v-else style="color:var(--color-text-secondary);padding:20px 0;text-align:center">
+          <span class="pulse-dot"></span> 正在分析你的答题数据，AI 正在撰写报告...
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getInterviewDetail, submitAnswer, finishInterview } from '../api/interview'
+import { getInterviewDetail, submitAnswer, finishInterview, finishInterviewStream } from '../api/interview'
+import { marked } from 'marked'
 
 const route = useRoute()
 const router = useRouter()
@@ -129,6 +151,10 @@ const currentIndex = ref(0)
 const myAnswer = ref('')
 const submitting = ref(false)
 const finishing = ref(false)
+// SSE 流式报告状态
+const generatingReport = ref(false)
+const streamingReportText = ref('')
+const streamingDone = ref(false)
 
 const currentQuestion = computed(() => questions.value[currentIndex.value] || null)
 
@@ -188,10 +214,24 @@ async function handleSubmit() {
   }
 }
 
+const renderedStreamingReport = computed(() => {
+  if (!streamingReportText.value) return ''
+  return marked.parse(streamingReportText.value)
+})
+
+// 流式报告区域自动滚动到底部
+watch(streamingReportText, async () => {
+  if (streamingReportText.value) {
+    await nextTick()
+    const el = document.querySelector('.streaming-report .report-content')
+    if (el) el.scrollTop = el.scrollHeight
+  }
+})
+
 async function handleFinish() {
   try {
     await ElMessageBox.confirm(
-      '确定结束面试并生成报告吗？AI 分析需要约 15-30 秒，请耐心等待。',
+      '确定结束面试并生成报告吗？AI 将实时生成报告，你可以看到逐字输出的过程。',
       '提示',
       { type: 'info' }
     )
@@ -199,16 +239,35 @@ async function handleFinish() {
     return  // 用户取消
   }
 
-  finishing.value = true
-  try {
-    await finishInterview(recordId)
-    ElMessage.success('面试报告已生成')
-    router.push(`/interview/${recordId}/report`)
-  } catch {
-    // axios 拦截器已展示错误信息
-  } finally {
-    finishing.value = false
-  }
+  generatingReport.value = true
+  streamingReportText.value = ''
+  streamingDone.value = false
+
+  finishInterviewStream(
+    recordId,
+    // onContent: 每收到一段文字就追加到报告
+    (text) => {
+      streamingReportText.value += text
+    },
+    // onDone: 报告生成完成
+    (data) => {
+      streamingDone.value = true
+      generatingReport.value = false
+      detail.value.status = 'COMPLETED'
+      if (data.avgScore) {
+        detail.value.totalScore = parseFloat(data.avgScore)
+      }
+      ElMessage.success('报告生成完成！')
+    },
+    // onError: 出错回退
+    (data) => {
+      generatingReport.value = false
+      streamingDone.value = false
+      ElMessage.error(data.message || '报告生成失败，请点击按钮重试')
+      // 恢复按钮可用
+      finishing.value = false
+    }
+  )
 }
 
 function handleBack() {
@@ -307,5 +366,35 @@ function barColor(percent) {
   display: flex;
   justify-content: space-between;
   padding: var(--space-md) 0;
+}
+
+/* 流式报告 */
+.streaming-report .report-content {
+  max-height: 60vh;
+  overflow-y: auto;
+  line-height: 1.8;
+}
+.cursor-blink {
+  animation: blink 1s infinite;
+  font-weight: bold;
+  color: var(--color-primary);
+}
+@keyframes blink {
+  0%, 50% { opacity: 1; }
+  51%, 100% { opacity: 0; }
+}
+.pulse-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  margin-right: 6px;
+  vertical-align: middle;
+  animation: pulse 1.5s infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 0.3; transform: scale(0.8); }
+  50% { opacity: 1; transform: scale(1.2); }
 }
 </style>

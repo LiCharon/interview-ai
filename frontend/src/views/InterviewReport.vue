@@ -68,13 +68,13 @@
       </div>
 
       <!-- 反馈弹窗 -->
-      <el-dialog v-model="showDetail" :title="`第${showDetail.order}题反馈`" width="600px">
-        <div class="ai-content" v-if="showDetail.feedback">{{ showDetail.feedback }}</div>
-        <el-divider v-if="showDetail.supplement" />
-        <div class="ai-content" v-if="showDetail.supplement">
+      <el-dialog v-model="showDetailDialog" :title="showDetail ? `第${showDetail.order}题反馈` : ''" width="600px">
+        <div class="ai-content" v-if="showDetail?.feedback">{{ showDetail.feedback }}</div>
+        <el-divider v-if="showDetail?.supplement" />
+        <div class="ai-content" v-if="showDetail?.supplement">
           <strong>补充知识点：</strong><br />{{ showDetail.supplement }}
         </div>
-        <div v-if="!showDetail.feedback" style="color:var(--color-text-secondary)">暂无反馈</div>
+        <div v-if="showDetail && !showDetail.feedback" style="color:var(--color-text-secondary)">暂无反馈</div>
       </el-dialog>
 
       <div style="display:flex;gap:12px;margin-top:20px">
@@ -96,7 +96,11 @@ import NavBar from '../components/NavBar.vue'
 
 const route = useRoute()
 const detail = ref({})
-const showDetail = ref({})
+const showDetail = ref(null)
+const showDetailDialog = computed({
+  get: () => showDetail.value !== null,
+  set: (val) => { if (!val) showDetail.value = null }
+})
 
 const labelMap = {
   DAILY_INTERN: '日常实习', TRANSFER_INTERN: '转正实习', FULLTIME: '全职'
