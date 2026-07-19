@@ -43,7 +43,13 @@ public enum ResultCode {
     FILE_PARSE_ERROR(5003, "文件解析失败"),
     FILE_EMPTY(5004, "文件不能为空"),
     FILE_NAME_EMPTY(5005, "文件名不能为空"),
-    FILE_OCR_EMPTY(5006, "简历文字过少，请确认PDF为文字型而非扫描件，或粘贴文本");
+    FILE_OCR_EMPTY(5006, "简历文字过少，请确认PDF为文字型而非扫描件，或粘贴文本"),
+
+    // 业务错误码 6xxx — 知识库相关
+    KNOWLEDGE_NOT_FOUND(6001, "笔记不存在"),
+    KNOWLEDGE_NOT_BELONG(6002, "无权访问该笔记"),
+    KNOWLEDGE_EMBEDDING_ERROR(6003, "向量生成失败，请稍后重试"),
+    KNOWLEDGE_EMBEDDING_NOT_READY(6004, "向量尚未生成，请稍后再试");
 
     private final int code;
     private final String message;

@@ -205,4 +205,52 @@ public class PromptTemplate {
         sb.append("注意：这是用于模拟面试训练的JD，不是真实招聘信息，请在开头注明「以下JD为AI基于公开信息模拟生成，仅供训练使用」。");
         return sb.toString();
     }
+
+    // ==================== 知识库 AI 能力 Prompt ====================
+
+    /** 自动打标签 — 系统提示词 */
+    public static String buildAutoTagSystemPrompt() {
+        return "你是一个知识管理专家，擅长给技术笔记打标签。请根据笔记标题和内容，提取3-5个关键词标签。标签要简洁（2-5字），覆盖技术栈、知识点、难度等维度。返回纯JSON数组格式，不要加任何解释。";
+    }
+
+    /** 自动打标签 — 用户提示词 */
+    public static String buildAutoTagUserPrompt(String title, String content) {
+        return "标题：" + title + "\n\n内容（前2000字）：\n" +
+                (content.length() > 2000 ? content.substring(0, 2000) + "..." : content) +
+                "\n\n请返回3-5个标签，JSON数组格式如：[\"Java\", \"HashMap\", \"源码分析\"]";
+    }
+
+    /** AI 摘要 — 系统提示词 */
+    public static String buildSummarizeSystemPrompt() {
+        return "你是一个知识管理助手，擅长用简洁的语言总结技术笔记的核心内容。摘要应控制在100-200字，提炼笔记的关键知识点和结论。直接返回摘要文本，不需要JSON格式。";
+    }
+
+    /** AI 摘要 — 用户提示词 */
+    public static String buildSummarizeUserPrompt(String content) {
+        return "请用100-200字总结以下笔记的核心内容：\n\n" +
+                (content.length() > 3000 ? content.substring(0, 3000) + "..." : content);
+    }
+
+    /** RAG 搜索总结 — 系统提示词 */
+    public static String buildRagSearchSummarySystemPrompt() {
+        return "你是一个知识管理助手。用户用自然语言搜索了个人知识库，你得到了几篇语义最相关的笔记。请基于这些笔记，给用户一个简洁的搜索总结，包括：1) 核心发现 2) 关联知识点 3) 建议补充学习的领域。";
+    }
+
+    /** RAG 搜索总结 — 用户提示词 */
+    public static String buildRagSearchSummaryUserPrompt(String keyword, String topResultsJson) {
+        return "用户搜索：「" + keyword + "」\n\n" +
+                "以下是最相关的笔记（JSON格式，已按语义相似度排序）：\n" +
+                topResultsJson + "\n\n" +
+                "请用Markdown格式输出搜索总结，控制在300字以内。";
+    }
+
+    /** 关联知识发现 — 用户提示词 */
+    public static String buildRelatedKnowledgeUserPrompt(String title, String content, String candidatesJson) {
+        return "当前笔记标题：「" + title + "」\n\n" +
+                "当前笔记摘要：" + (content.length() > 500 ? content.substring(0, 500) + "..." : content) + "\n\n" +
+                "你的其他笔记（JSON格式）：\n" + candidatesJson + "\n\n" +
+                "请从候选中找出与当前笔记关联最紧密的笔记（最多5条），说明关联原因。\n" +
+                "对于每条关联笔记，返回 id 和 reason。\n" +
+                "返回 JSON 数组：[{\"id\": 1, \"reason\": \"都涉及HashMap的线程安全问题\"}]";
+    }
 }

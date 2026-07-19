@@ -19,3 +19,8 @@ export function searchExperience(keyword) {
 export function getHotExperiences(limit = 10) {
   return request.get('/experience/hot', { params: { limit } })
 }
+
+/** 录入面经 */
+export function createExperience(data) {
+  return request.post('/experience', data)
+}

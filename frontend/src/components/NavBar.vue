@@ -20,6 +20,9 @@
         <el-menu-item index="/experience">
           <el-icon><Collection /></el-icon>面经库
         </el-menu-item>
+        <el-menu-item index="/knowledge">
+          <el-icon><Notebook /></el-icon>知识库
+        </el-menu-item>
       </el-menu>
     </div>
     <div class="navbar-right">
@@ -52,9 +55,9 @@ const route = useRoute()
 const router = useRouter()
 
 const activeMenu = computed(() => {
-  // 把 /interview/xxx 统一映射到对应的菜单项
   if (route.path.startsWith('/interview/create')) return '/interview/create'
   if (route.path.startsWith('/interview/history')) return '/interview/history'
+  if (route.path.startsWith('/knowledge')) return '/knowledge'
   return route.path
 })
 

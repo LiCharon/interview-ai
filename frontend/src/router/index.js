@@ -50,6 +50,30 @@ const routes = [
     meta: { title: '面经知识库', requiresAuth: true }
   },
   {
+    path: '/knowledge',
+    name: 'KnowledgeList',
+    component: () => import('../views/KnowledgeList.vue'),
+    meta: { title: '个人知识库', requiresAuth: true }
+  },
+  {
+    path: '/knowledge/create',
+    name: 'KnowledgeCreate',
+    component: () => import('../views/KnowledgeCreate.vue'),
+    meta: { title: '新建笔记', requiresAuth: true }
+  },
+  {
+    path: '/knowledge/:id',
+    name: 'KnowledgeDetail',
+    component: () => import('../views/KnowledgeDetail.vue'),
+    meta: { title: '笔记详情', requiresAuth: true }
+  },
+  {
+    path: '/knowledge/:id/edit',
+    name: 'KnowledgeEdit',
+    component: () => import('../views/KnowledgeCreate.vue'),
+    meta: { title: '编辑笔记', requiresAuth: true }
+  },
+  {
     path: '/profile',
     name: 'Profile',
     component: () => import('../views/Profile.vue'),

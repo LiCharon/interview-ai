@@ -1,0 +1,370 @@
+package com.interviewai.service.impl;
+
+import cn.hutool.core.bean.BeanUtil;
+import cn.hutool.core.util.StrUtil;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.interviewai.common.BusinessException;
+import com.interviewai.common.PageResult;
+import com.interviewai.common.ResultCode;
+import com.interviewai.dto.request.CreateKnowledgeRequest;
+import com.interviewai.dto.request.UpdateKnowledgeRequest;
+import com.interviewai.entity.KnowledgeEntry;
+import com.interviewai.mapper.KnowledgeEntryMapper;
+import com.interviewai.service.AiService;
+import com.interviewai.service.EmbeddingService;
+import com.interviewai.service.KnowledgeService;
+import com.interviewai.vo.KnowledgeVO;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+
+import javax.annotation.Resource;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 知识库笔记服务实现
+ */
+@Slf4j
+@Service
+public class KnowledgeServiceImpl implements KnowledgeService {
+
+    @Resource
+    private KnowledgeEntryMapper knowledgeEntryMapper;
+
+    @Resource
+    private AiService aiService;
+
+    @Resource
+    private EmbeddingService embeddingService;
+
+    @Override
+    public PageResult<KnowledgeVO> list(Long userId, String category, String keyword, int page, int size) {
+        LambdaQueryWrapper<KnowledgeEntry> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(KnowledgeEntry::getUserId, userId);
+
+        if (StrUtil.isNotBlank(category)) {
+            wrapper.eq(KnowledgeEntry::getCategory, category);
+        }
+        if (StrUtil.isNotBlank(keyword)) {
+            wrapper.and(w -> w
+                    .like(KnowledgeEntry::getTitle, keyword)
+                    .or()
+                    .like(KnowledgeEntry::getContent, keyword));
+        }
+        wrapper.orderByDesc(KnowledgeEntry::getCreatedAt);
+
+        Page<KnowledgeEntry> pageResult = knowledgeEntryMapper.selectPage(new Page<>(page, size), wrapper);
+
+        List<KnowledgeVO> records = pageResult.getRecords().stream()
+                .map(this::toVO)
+                .collect(java.util.stream.Collectors.toList());
+
+        return PageResult.of(
+                pageResult.getTotal(), pageResult.getPages(),
+                pageResult.getCurrent(), pageResult.getSize(),
+                records);
+    }
+
+    @Override
+    public KnowledgeVO getDetail(Long id, Long userId) {
+        KnowledgeEntry entry = knowledgeEntryMapper.selectById(id);
+        if (entry == null) {
+            throw new BusinessException(ResultCode.KNOWLEDGE_NOT_FOUND);
+        }
+        // 仅本人可查看私有笔记
+        if (entry.getIsPublic() == 0 && !entry.getUserId().equals(userId)) {
+            throw new BusinessException(ResultCode.KNOWLEDGE_NOT_BELONG);
+        }
+        // 浏览数 +1
+        entry.setViewCount(entry.getViewCount() + 1);
+        knowledgeEntryMapper.updateById(entry);
+        return toVO(entry);
+    }
+
+    @Override
+    public KnowledgeVO create(CreateKnowledgeRequest request, Long userId) {
+        KnowledgeEntry entry = new KnowledgeEntry();
+        entry.setUserId(userId);
+        entry.setTitle(request.getTitle());
+        entry.setContent(request.getContent());
+        entry.setCategory(request.getCategory() != null ? request.getCategory() : "INTERVIEW_NOTE");
+        entry.setSubcategory(request.getSubcategory());
+        entry.setSourceUrl(request.getSourceUrl());
+        entry.setIsPublic(request.getIsPublic() != null ? request.getIsPublic() : 0);
+        entry.setViewCount(0);
+
+        knowledgeEntryMapper.insert(entry);
+        log.info("知识库笔记创建成功: id={}, title={}", entry.getId(), entry.getTitle());
+
+        // 异步生成 embedding（不阻塞创建响应）
+        embeddingService.generateAndSave(entry);
+
+        return toVO(entry);
+    }
+
+    @Override
+    public KnowledgeVO update(UpdateKnowledgeRequest request, Long userId) {
+        KnowledgeEntry entry = knowledgeEntryMapper.selectById(request.getId());
+        if (entry == null) {
+            throw new BusinessException(ResultCode.KNOWLEDGE_NOT_FOUND);
+        }
+        if (!entry.getUserId().equals(userId)) {
+            throw new BusinessException(ResultCode.KNOWLEDGE_NOT_BELONG);
+        }
+
+        // 只更新传入的非空字段
+        if (StrUtil.isNotBlank(request.getTitle())) {
+            entry.setTitle(request.getTitle());
+        }
+        if (request.getContent() != null) {
+            entry.setContent(request.getContent());
+        }
+        if (request.getCategory() != null) {
+            entry.setCategory(request.getCategory());
+        }
+        if (request.getSubcategory() != null) {
+            entry.setSubcategory(request.getSubcategory());
+        }
+        if (request.getSourceUrl() != null) {
+            entry.setSourceUrl(request.getSourceUrl());
+        }
+        if (request.getIsPublic() != null) {
+            entry.setIsPublic(request.getIsPublic());
+        }
+
+        knowledgeEntryMapper.updateById(entry);
+        log.info("知识库笔记更新成功: id={}", entry.getId());
+
+        // 如果内容变了，重新生成 embedding
+        if (request.getContent() != null) {
+            embeddingService.generateAndSave(entry);
+        }
+
+        return toVO(entry);
+    }
+
+    @Override
+    public void delete(Long id, Long userId) {
+        KnowledgeEntry entry = knowledgeEntryMapper.selectById(id);
+        if (entry == null) {
+            throw new BusinessException(ResultCode.KNOWLEDGE_NOT_FOUND);
+        }
+        if (!entry.getUserId().equals(userId)) {
+            throw new BusinessException(ResultCode.KNOWLEDGE_NOT_BELONG);
+        }
+        knowledgeEntryMapper.deleteById(id);
+        log.info("知识库笔记删除成功: id={}", id);
+    }
+
+    @Override
+    public List<KnowledgeVO> ragSearch(String keyword, Long userId, int topK) {
+        // 查询当前用户所有已有 embedding 的笔记
+        LambdaQueryWrapper<KnowledgeEntry> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(KnowledgeEntry::getUserId, userId)
+                .isNotNull(KnowledgeEntry::getEmbedding)
+                .ne(KnowledgeEntry::getEmbedding, "");
+
+        List<KnowledgeEntry> candidates = knowledgeEntryMapper.selectList(wrapper);
+        if (candidates.isEmpty()) {
+            return List.of();
+        }
+
+        return embeddingService.semanticSearch(keyword, candidates, topK);
+    }
+
+    @Override
+    public void togglePublic(Long id, Long userId) {
+        KnowledgeEntry entry = knowledgeEntryMapper.selectById(id);
+        if (entry == null) {
+            throw new BusinessException(ResultCode.KNOWLEDGE_NOT_FOUND);
+        }
+        if (!entry.getUserId().equals(userId)) {
+            throw new BusinessException(ResultCode.KNOWLEDGE_NOT_BELONG);
+        }
+        entry.setIsPublic(entry.getIsPublic() == 1 ? 0 : 1);
+        knowledgeEntryMapper.updateById(entry);
+        log.info("笔记公开状态切换: id={}, isPublic={}", id, entry.getIsPublic());
+    }
+
+    @Override
+    public Object ragSearchWithSummary(String keyword, Long userId, int topK) {
+        List<KnowledgeVO> results = ragSearch(keyword, userId, topK);
+        Map<String, Object> resultMap = new HashMap<>();
+        resultMap.put("results", results);
+
+        if (!results.isEmpty()) {
+            // 生成 AI 搜索总结（不需要 embedding 字段传给 AI）
+            String resultsJson = cn.hutool.json.JSONUtil.toJsonStr(
+                    results.stream().map(vo -> {
+                        Map<String, Object> m = new HashMap<>();
+                        m.put("title", vo.getTitle());
+                        m.put("summary", vo.getAiSummary() != null ? vo.getAiSummary() : "");
+                        m.put("tags", vo.getTags() != null ? vo.getTags() : "");
+                        m.put("similarity", String.format("%.2f", vo.getSimilarityScore() != null ? vo.getSimilarityScore() : 0));
+                        return m;
+                    }).collect(java.util.stream.Collectors.toList())
+            );
+            try {
+                String aiSummary = aiService.ragSearchSummary(keyword, resultsJson);
+                resultMap.put("aiSummary", aiSummary);
+            } catch (Exception e) {
+                log.error("AI 搜索总结生成失败", e);
+                resultMap.put("aiSummary", "AI 总结生成失败，请稍后重试");
+            }
+        } else {
+            resultMap.put("aiSummary", "暂无相关笔记，建议先创建一些笔记再搜索。");
+        }
+
+        return resultMap;
+    }
+
+    @Override
+    public List<KnowledgeVO> getRelated(Long id, Long userId) {
+        KnowledgeEntry current = knowledgeEntryMapper.selectById(id);
+        if (current == null) {
+            throw new BusinessException(ResultCode.KNOWLEDGE_NOT_FOUND);
+        }
+        if (!current.getUserId().equals(userId)) {
+            throw new BusinessException(ResultCode.KNOWLEDGE_NOT_BELONG);
+        }
+
+        // 获取用户其他笔记（排除当前笔记）
+        LambdaQueryWrapper<KnowledgeEntry> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(KnowledgeEntry::getUserId, userId)
+                .ne(KnowledgeEntry::getId, id);
+        List<KnowledgeEntry> others = knowledgeEntryMapper.selectList(wrapper);
+
+        if (others.isEmpty()) {
+            return List.of();
+        }
+
+        // 用 AI 发现关联
+        String candidatesJson = cn.hutool.json.JSONUtil.toJsonStr(
+                others.stream().map(e -> {
+                    Map<String, Object> m = new HashMap<>();
+                    m.put("id", e.getId());
+                    m.put("title", e.getTitle());
+                    return m;
+                }).collect(java.util.stream.Collectors.toList())
+        );
+
+        try {
+            cn.hutool.json.JSONArray related = aiService.discoverRelated(
+                    current.getTitle(), current.getContent(), candidatesJson);
+            if (related == null || related.isEmpty()) {
+                return List.of();
+            }
+            // 根据 AI 返回的 id 加载笔记
+            List<KnowledgeVO> result = new ArrayList<>();
+            for (int i = 0; i < related.size(); i++) {
+                cn.hutool.json.JSONObject item = related.getJSONObject(i);
+                Long relatedId = item.getLong("id");
+                KnowledgeEntry entry = knowledgeEntryMapper.selectById(relatedId);
+                if (entry != null) {
+                    KnowledgeVO vo = toVO(entry);
+                    result.add(vo);
+                }
+            }
+            return result;
+        } catch (Exception e) {
+            log.error("关联知识发现失败", e);
+            return List.of();
+        }
+    }
+
+    @Override
+    public KnowledgeVO enrich(Long id, Long userId) {
+        KnowledgeEntry entry = knowledgeEntryMapper.selectById(id);
+        if (entry == null) {
+            throw new BusinessException(ResultCode.KNOWLEDGE_NOT_FOUND);
+        }
+        if (!entry.getUserId().equals(userId)) {
+            throw new BusinessException(ResultCode.KNOWLEDGE_NOT_BELONG);
+        }
+
+        // 调 AI 打标签
+        try {
+            cn.hutool.json.JSONArray tags = aiService.autoTag(entry.getTitle(), entry.getContent());
+            if (tags != null && !tags.isEmpty()) {
+                List<String> tagList = new ArrayList<>();
+                for (int i = 0; i < tags.size(); i++) {
+                    tagList.add(tags.getStr(i));
+                }
+                entry.setTags(String.join(",", tagList));
+            }
+        } catch (Exception e) {
+            log.error("AI 打标签失败: id={}", id, e);
+        }
+
+        // 调 AI 写摘要
+        try {
+            String summary = aiService.summarize(entry.getContent());
+            if (summary != null && !summary.isEmpty()) {
+                entry.setAiSummary(summary);
+            }
+        } catch (Exception e) {
+            log.error("AI 写摘要失败: id={}", id, e);
+        }
+
+        knowledgeEntryMapper.updateById(entry);
+        log.info("AI 富化完成: id={}", id);
+        return toVO(entry);
+    }
+
+    @Override
+    public PageResult<KnowledgeVO> getPublicList(int page, int size) {
+        LambdaQueryWrapper<KnowledgeEntry> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(KnowledgeEntry::getIsPublic, 1)
+                .orderByDesc(KnowledgeEntry::getViewCount);
+
+        Page<KnowledgeEntry> pageResult = knowledgeEntryMapper.selectPage(new Page<>(page, size), wrapper);
+
+        List<KnowledgeVO> records = pageResult.getRecords().stream()
+                .map(this::toVO)
+                .collect(java.util.stream.Collectors.toList());
+
+        return PageResult.of(
+                pageResult.getTotal(), pageResult.getPages(),
+                pageResult.getCurrent(), pageResult.getSize(),
+                records);
+    }
+
+    @Override
+    public int repairEmbeddings(Long userId) {
+        LambdaQueryWrapper<KnowledgeEntry> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(KnowledgeEntry::getUserId, userId)
+                .and(w -> w.isNull(KnowledgeEntry::getEmbedding).or().eq(KnowledgeEntry::getEmbedding, ""));
+        List<KnowledgeEntry> entries = knowledgeEntryMapper.selectList(wrapper);
+        int count = 0;
+        for (KnowledgeEntry entry : entries) {
+            embeddingService.generateAndSave(entry);
+            count++;
+        }
+        log.info("修复 embedding: 共 {} 条笔记需要处理", count);
+        return count;
+    }
+
+    @Override
+    public KnowledgeVO getPublicDetail(Long id) {
+        KnowledgeEntry entry = knowledgeEntryMapper.selectById(id);
+        if (entry == null || entry.getIsPublic() != 1) {
+            throw new BusinessException(ResultCode.KNOWLEDGE_NOT_FOUND);
+        }
+        entry.setViewCount(entry.getViewCount() + 1);
+        knowledgeEntryMapper.updateById(entry);
+        return toVO(entry);
+    }
+
+    /**
+     * Entity → VO 转换
+     */
+    private KnowledgeVO toVO(KnowledgeEntry entry) {
+        KnowledgeVO vo = new KnowledgeVO();
+        BeanUtil.copyProperties(entry, vo);
+        vo.setCategoryName(KnowledgeVO.categoryToName(entry.getCategory()));
+        return vo;
+    }
+}
