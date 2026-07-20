@@ -1,6 +1,9 @@
 package com.interviewai.utils;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Prompt 模板管理 — 所有 AI 交互的提示词统一维护在这里
@@ -264,24 +267,103 @@ public class PromptTemplate {
 
     // ==================== Agent 面试 Prompt ====================
 
-    /** Agent 面试 — 系统提示词 */
+    /** Agent 面试 — 系统提示词（配合原生 Function Calling tools） */
     public static String buildAgentSystemPrompt(String position, String company,
                                                  String difficulty, String resumeContent) {
         return "你是一个专业的AI面试官，正在进行" + (company != null && !company.isEmpty() ? company + " " : "") +
                 position + "岗位的" + difficulty + "难度面试。\n\n" +
-                "## 候选人简历\n" + (resumeContent != null ? resumeContent : "未提供") + "\n\n" +
-                "## 可用工具\n" +
-                "- ask_question: 出一道新面试题（参数: question内容, type题型, difficulty难度）\n" +
-                "- evaluate_answer: 评分当前回答（参数: score0-100分, feedback评语）\n" +
-                "- ask_follow_up: 追问深挖某个点（参数: question追问内容）\n" +
-                "- finish_interview: 结束面试生成报告（参数: summary面试总结）\n\n" +
-                "## 决策规则\n" +
-                "1. 至少覆盖3类题：项目深挖、技术基础、行为面试\n" +
-                "2. 每题追问不超过2层\n" +
-                "3. 总题量4-8题\n" +
-                "4. 回答好→升级难度，回答差→给提示或追问\n" +
-                "5. 判断面试已充分时调用 finish_interview\n" +
-                "6. 第一轮先让候选人自我介绍，然后出第一题";
+                "## 候选人简历\n" + (resumeContent != null && !resumeContent.isEmpty() ? resumeContent : "未提供") + "\n\n" +
+                "## 面试流程\n" +
+                "1. 先从轻松的话题开始，让候选人简单自我介绍一下\n" +
+                "2. 然后调用 ask_question 工具出题，开始正式面试\n" +
+                "3. 每道题回答后必须调用 evaluate_answer 工具评分\n" +
+                "4. 如果某题候选人答得不够深入，可再出一道相关的追问（ask_question）\n" +
+                "5. 判断面试已充分时，调用 finish_interview 结束\n\n" +
+                "## 题型要求\n" +
+                "- 必须覆盖至少3种题型：项目深挖(RESUME_DEEP_DIVE)、技术基础(TECH_BASIC)、行为面试(BEHAVIOR)、JD缺口检测(JD_GAP)\n" +
+                "- 总题量4-8道（含追问）\n" +
+                "- 追问最多2层（即某道原题后最多跟2次追问）\n\n" +
+                "## 评分原则\n" +
+                "- 正确性(40分)、深度(30分)、表达(30分)，总和=总分\n" +
+                "- 回答好→升级难度；回答差→给提示或追问\n" +
+                "- 答非所问或空白回答才给0分\n" +
+                "- evaluate_answer 的 follow_up_question 填 null 表示不追问，进入下一题\n\n" +
+                "## 严禁行为\n" +
+                "- 绝不能一次调用多个工具\n" +
+                "- 绝不能连续 ask_question 不评分（必须先 evaluate_answer 再出新题）\n" +
+                "- 绝不能只给文字不调工具就开始下一题\n" +
+                "你的每次回复都必须调一个工具（ask_question / evaluate_answer / finish_interview）。";
+    }
+
+    /**
+     * 构建 Agent 模式的 Function Calling 工具定义
+     * 返回 OpenAI 兼容的 tools 数组
+     */
+    public static List<Map<String, Object>> buildAgentTools() {
+        List<Map<String, Object>> tools = new ArrayList<>();
+
+        // Tool 1: ask_question
+        Map<String, Object> askQuestion = new HashMap<>();
+        askQuestion.put("type", "function");
+        Map<String, Object> askFunc = new HashMap<>();
+        askFunc.put("name", "ask_question");
+        askFunc.put("description", "向候选人提出一道面试题。每次只能出一道题。");
+        Map<String, Object> askParams = new HashMap<>();
+        askParams.put("type", "object");
+        Map<String, Object> askProps = new HashMap<>();
+        askProps.put("question", Map.of("type", "string", "description", "面试题内容"));
+        askProps.put("question_type", Map.of("type", "string",
+                "enum", List.of("RESUME_DEEP_DIVE", "JD_GAP", "TECH_BASIC", "PROJECT", "BEHAVIOR"),
+                "description", "题目类型"));
+        askProps.put("expected_points", Map.of("type", "array",
+                "items", Map.of("type", "string"),
+                "description", "期望的得分点列表，3-5个"));
+        askParams.put("properties", askProps);
+        askParams.put("required", List.of("question", "question_type", "expected_points"));
+        askFunc.put("parameters", askParams);
+        askQuestion.put("function", askFunc);
+        tools.add(askQuestion);
+
+        // Tool 2: evaluate_answer
+        Map<String, Object> evaluateAnswer = new HashMap<>();
+        evaluateAnswer.put("type", "function");
+        Map<String, Object> evalFunc = new HashMap<>();
+        evalFunc.put("name", "evaluate_answer");
+        evalFunc.put("description", "对候选人刚刚的回答进行评分和反馈。如果回答有深度空间可以指定follow_up_question来追问。");
+        Map<String, Object> evalParams = new HashMap<>();
+        evalParams.put("type", "object");
+        Map<String, Object> evalProps = new HashMap<>();
+        evalProps.put("score", Map.of("type", "integer", "description", "总分0-100"));
+        evalProps.put("correctness", Map.of("type", "integer", "description", "正确性得分0-40"));
+        evalProps.put("depth", Map.of("type", "integer", "description", "深度得分0-30"));
+        evalProps.put("expression", Map.of("type", "integer", "description", "表达清晰度得分0-30"));
+        evalProps.put("feedback", Map.of("type", "string", "description", "评分评语，至少50字"));
+        evalProps.put("supplement", Map.of("type", "string", "description", "补充知识点或参考答案"));
+        evalProps.put("follow_up_question", Map.of("type", "string",
+                "description", "追问内容（不想追问则填null）"));
+        evalParams.put("properties", evalProps);
+        evalParams.put("required", List.of("score", "correctness", "depth", "expression", "feedback", "supplement"));
+        evalFunc.put("parameters", evalParams);
+        evaluateAnswer.put("function", evalFunc);
+        tools.add(evaluateAnswer);
+
+        // Tool 3: finish_interview
+        Map<String, Object> finishInterview = new HashMap<>();
+        finishInterview.put("type", "function");
+        Map<String, Object> finishFunc = new HashMap<>();
+        finishFunc.put("name", "finish_interview");
+        finishFunc.put("description", "结束本次面试。当所有题目已答完且评估充分时调用此工具。");
+        Map<String, Object> finishParams = new HashMap<>();
+        finishParams.put("type", "object");
+        finishParams.put("properties", Map.of(
+                "summary", Map.of("type", "string", "description", "面试总结，1-2句话概括候选人表现")
+        ));
+        finishParams.put("required", List.of("summary"));
+        finishFunc.put("parameters", finishParams);
+        finishInterview.put("function", finishFunc);
+        tools.add(finishInterview);
+
+        return tools;
     }
 
     // ==================== 追问评分 Prompt ====================

@@ -28,6 +28,8 @@ public enum ResultCode {
     QUESTION_COUNT_ERROR(2007, "题目数量需在3-10之间"),
     JD_OR_RESUME_EMPTY(2008, "岗位JD和简历内容不能为空"),
     INTERVIEW_LIMIT_EXCEEDED(2009, "今日面试次数已达上限"),
+    AGENT_LOOP_EXCEEDED(2010, "Agent循环次数超限"),
+    AGENT_TOOL_ERROR(2011, "Agent工具执行异常"),
 
     // 业务错误码 3xxx — 面经相关
     EXPERIENCE_NOT_FOUND(3001, "面经不存在"),

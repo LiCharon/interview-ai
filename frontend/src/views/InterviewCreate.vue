@@ -11,6 +11,15 @@
         <!-- 基础配置 -->
         <div class="card">
           <h3 class="section-title">面试配置</h3>
+          <el-form-item label="面试模式" label-width="100px" style="margin-bottom:16px">
+            <el-radio-group v-model="form.mode">
+              <el-radio-button value="PIPELINE">🎯 固定流程</el-radio-button>
+              <el-radio-button value="AGENT">🤖 AI自主面试</el-radio-button>
+            </el-radio-group>
+            <div v-if="form.mode === 'AGENT'" style="margin-top:8px;color:var(--color-text-secondary);font-size:13px">
+              AI 面试官将自主把控面试节奏，根据你的回答动态调整难度，像真实面试一样自然对话
+            </div>
+          </el-form-item>
           <el-row :gutter="16">
             <el-col :span="12">
               <el-form-item label="目标岗位" prop="position">
@@ -203,7 +212,7 @@ import { ref, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import NavBar from '../components/NavBar.vue'
-import { startInterview, generateJd, uploadResume, analyzeResume } from '../api/interview'
+import { startInterview, generateJd, uploadResume, analyzeResume, startAgentInterview } from '../api/interview'
 
 const router = useRouter()
 const formRef = ref(null)
@@ -218,6 +227,7 @@ const showResumeAnalysis = ref(false)
 const resumeAnalysis = ref(null)
 
 const form = reactive({
+  mode: 'PIPELINE',
   position: '',
   company: '',
   difficulty: 'MEDIUM',
@@ -306,9 +316,16 @@ async function handleStart() {
 
   submitting.value = true
   try {
-    const res = await startInterview({ ...form })
-    ElMessage.success(`AI 已生成 ${res.data.questions.length} 道面试题`)
-    router.push(`/interview/${res.data.recordId}`)
+    if (form.mode === 'AGENT') {
+      const res = await startAgentInterview({ ...form })
+      ElMessage.success('AI 面试官已就绪')
+      sessionStorage.setItem(`agent_init_${res.data.recordId}`, JSON.stringify(res.data))
+      router.push(`/interview/agent/${res.data.recordId}`)
+    } else {
+      const res = await startInterview({ ...form })
+      ElMessage.success(`AI 已生成 ${res.data.questions.length} 道面试题`)
+      router.push(`/interview/${res.data.recordId}`)
+    }
   } catch {
     // axios 拦截器已展示错误信息
   } finally {

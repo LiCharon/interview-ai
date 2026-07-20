@@ -60,6 +60,12 @@ public class InterviewRecord {
     /** 薄弱知识点分析结果 (JSON) */
     private String weakTopicsJson;
 
+    /** 面试模式 (PIPELINE/AGENT) */
+    private String mode;
+
+    /** Agent对话历史 (JSON数组) */
+    private String conversationHistory;
+
     /** 开始时间 */
     private LocalDateTime startedAt;
 

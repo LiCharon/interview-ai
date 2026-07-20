@@ -153,6 +153,16 @@ export function analyzeResume(resumeContent, position) {
   })
 }
 
+/** Agent 模式 — 开始面试 */
+export function startAgentInterview(data) {
+  return request.post('/interview/agent/start', data)
+}
+
+/** Agent 模式 — 发送消息 */
+export function agentChat(recordId, message) {
+  return request.post(`/interview/agent/${recordId}/chat`, { message })
+}
+
 /** 上传简历文件 */
 export function uploadResume(file) {
   const formData = new FormData()

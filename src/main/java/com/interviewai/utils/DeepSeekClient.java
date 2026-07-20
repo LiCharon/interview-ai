@@ -15,7 +15,9 @@ import org.springframework.stereotype.Component;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -225,6 +227,126 @@ public class DeepSeekClient {
         }
 
         return fullContent.toString();
+    }
+
+    /**
+     * 带 Function Calling 的多轮对话调用。
+     * <p>
+     * 与 {@link #chat} 的区别：
+     * - messages 是完整的多轮历史（含 system/user/assistant/tool 角色）
+     * - 请求体中携带 tools 定义，AI 可选择调用工具
+     * - 返回值含 content（可选）和 toolCalls（可选）
+     *
+     * @param messages     多轮对话消息列表，每条含 role + content（+ tool_calls / tool_call_id）
+     * @param tools        工具定义列表（OpenAI Function Calling 格式）
+     * @param temperature  温度 0-2
+     * @return ToolCallResponse，包含 AI 的文字回复和/或工具调用
+     */
+    public ToolCallResponse chatWithTools(List<Map<String, Object>> messages,
+                                          List<Map<String, Object>> tools,
+                                          double temperature) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("model", model);
+        body.put("messages", messages);
+        body.put("tools", tools);
+        body.put("temperature", temperature);
+
+        String url = baseUrl + "/v1/chat/completions";
+        log.info("DeepSeek chatWithTools: model={}, messagesCount={}, toolsCount={}",
+                model, messages.size(), tools.size());
+
+        try (HttpResponse response = HttpRequest.post(url)
+                .header("Authorization", "Bearer " + apiKey)
+                .header("Content-Type", "application/json")
+                .body(JSONUtil.toJsonStr(body))
+                .timeout(timeout)
+                .execute()) {
+
+            if (response.getStatus() != 200) {
+                String errorBody = response.body();
+                log.error("DeepSeek chatWithTools 返回错误: status={}, body={}", response.getStatus(), errorBody);
+                throw new BusinessException(ResultCode.AI_ERROR);
+            }
+
+            String responseBody = response.body();
+            JSONObject jsonResponse = JSONUtil.parseObj(responseBody);
+            JSONArray choices = jsonResponse.getJSONArray("choices");
+
+            if (choices == null || choices.isEmpty()) {
+                log.error("DeepSeek chatWithTools 返回为空: {}", responseBody);
+                throw new BusinessException(ResultCode.AI_RESPONSE_FORMAT_ERROR);
+            }
+
+            JSONObject message = choices.getJSONObject(0).getJSONObject("message");
+            String finishReason = choices.getJSONObject(0).getStr("finish_reason");
+            String content = message.getStr("content");
+
+            // 解析 tool_calls
+            List<ToolCall> toolCalls = new ArrayList<>();
+            JSONArray rawToolCalls = message.getJSONArray("tool_calls");
+            if (rawToolCalls != null && !rawToolCalls.isEmpty()) {
+                for (int i = 0; i < rawToolCalls.size(); i++) {
+                    JSONObject tc = rawToolCalls.getJSONObject(i);
+                    ToolCall call = new ToolCall();
+                    call.setId(tc.getStr("id"));
+                    JSONObject func = tc.getJSONObject("function");
+                    call.setName(func.getStr("name"));
+                    call.setArguments(func.getStr("arguments"));
+                    toolCalls.add(call);
+                }
+                log.info("DeepSeek chatWithTools 完成: toolCalls={}, finishReason={}",
+                        toolCalls.stream().map(ToolCall::getName).toArray(), finishReason);
+            } else {
+                log.info("DeepSeek chatWithTools 完成: contentLength={}, finishReason={}",
+                        content != null ? content.length() : 0, finishReason);
+            }
+
+            return new ToolCallResponse(content, toolCalls, finishReason);
+
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            log.error("DeepSeek chatWithTools 调用异常", e);
+            throw new BusinessException(ResultCode.AI_TIMEOUT, "AI服务调用超时或网络异常");
+        }
+    }
+
+    // ========== 内部类 ==========
+
+    /**
+     * Function Calling 响应封装
+     */
+    public static class ToolCallResponse {
+        private final String content;
+        private final List<ToolCall> toolCalls;
+        private final String finishReason;
+
+        public ToolCallResponse(String content, List<ToolCall> toolCalls, String finishReason) {
+            this.content = content;
+            this.toolCalls = toolCalls;
+            this.finishReason = finishReason;
+        }
+
+        public String getContent() { return content; }
+        public List<ToolCall> getToolCalls() { return toolCalls; }
+        public String getFinishReason() { return finishReason; }
+        public boolean hasToolCalls() { return toolCalls != null && !toolCalls.isEmpty(); }
+    }
+
+    /**
+     * 单个工具调用
+     */
+    public static class ToolCall {
+        private String id;
+        private String name;
+        private String arguments;
+
+        public String getId() { return id; }
+        public void setId(String id) { this.id = id; }
+        public String getName() { return name; }
+        public void setName(String name) { this.name = name; }
+        public String getArguments() { return arguments; }
+        public void setArguments(String arguments) { this.arguments = arguments; }
     }
 
     /**

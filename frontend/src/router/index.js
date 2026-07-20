@@ -38,6 +38,12 @@ const routes = [
     meta: { title: '面试报告', requiresAuth: true }
   },
   {
+    path: '/interview/agent/:id',
+    name: 'InterviewAgentRoom',
+    component: () => import('../views/InterviewAgentRoom.vue'),
+    meta: { title: 'AI面试官', requiresAuth: true }
+  },
+  {
     path: '/interview/history',
     name: 'InterviewHistory',
     component: () => import('../views/InterviewHistory.vue'),

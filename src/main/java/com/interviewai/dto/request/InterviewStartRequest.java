@@ -48,4 +48,7 @@ public class InterviewStartRequest {
     @NotBlank(message = "简历内容不能为空")
     @Schema(description = "简历文本内容", requiredMode = Schema.RequiredMode.REQUIRED)
     private String resumeContent;
+
+    @Schema(description = "面试模式 (PIPELINE/AGENT)", example = "PIPELINE")
+    private String mode = "PIPELINE";
 }
