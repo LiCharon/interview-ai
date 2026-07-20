@@ -208,22 +208,26 @@ public class Bm25Index {
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
 
-            if (Character.isLetterOrDigit(c)) {
-                alphaBuffer.append(c);
-            } else {
-                // 处理积累的英文/数字
+            // CJK 必须在 isLetterOrDigit 前判断，因为中文字符也是 Unicode Letter
+            if (isCJK(c)) {
+                // 先清空积累的英文/数字
                 if (alphaBuffer.length() > 0) {
                     tokens.add(alphaBuffer.toString().toLowerCase());
                     alphaBuffer.setLength(0);
                 }
-
-                // 中文: 当前字符和下一个字符组成 bigram
-                if (isCJK(c)) {
-                    if (i + 1 < text.length() && isCJK(text.charAt(i + 1))) {
-                        tokens.add(String.valueOf(c) + text.charAt(i + 1));
-                    } else {
-                        tokens.add(String.valueOf(c));
-                    }
+                // 2-gram: 当前字符 + 下一个字符
+                if (i + 1 < text.length() && isCJK(text.charAt(i + 1))) {
+                    tokens.add(String.valueOf(c) + text.charAt(i + 1));
+                } else {
+                    tokens.add(String.valueOf(c));
+                }
+            } else if (Character.isLetterOrDigit(c)) {
+                alphaBuffer.append(c);
+            } else {
+                // 非字母/数字/中文：清空 alpha 缓冲
+                if (alphaBuffer.length() > 0) {
+                    tokens.add(alphaBuffer.toString().toLowerCase());
+                    alphaBuffer.setLength(0);
                 }
             }
         }
@@ -237,10 +241,12 @@ public class Bm25Index {
     }
 
     private boolean isCJK(char c) {
-        Character.UnicodeBlock block = Character.UnicodeBlock.of(c);
-        return block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS
-                || block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A
-                || block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_B
-                || block == Character.UnicodeBlock.CJK_COMPATIBILITY_IDEOGRAPHS;
+        // CJK Unified Ideographs: U+4E00–U+9FFF
+        // CJK Extension A: U+3400–U+4DBF
+        // CJK Compatibility Ideographs: U+F900–U+FAFF
+        // CJK Extension B: U+20000–U+2A6DF (supplementary, > U+FFFF)
+        return (c >= 0x4E00 && c <= 0x9FFF)
+                || (c >= 0x3400 && c <= 0x4DBF)
+                || (c >= 0xF900 && c <= 0xFAFF);
     }
 }
