@@ -177,6 +177,56 @@ public class InterviewServiceImpl implements InterviewService {
                 .build();
     }
 
+    // ==================== 2.5 流式提交回答（SSE） ====================
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public AnswerResultResponse submitAnswerStream(Long userId, Long recordId,
+                                                    Long questionId, String answer,
+                                                    Consumer<String> onChunk) {
+        // Step 1: 校验
+        InterviewRecord record = getRecordWithCheck(recordId, userId);
+        if ("COMPLETED".equals(record.getStatus())) {
+            throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
+        }
+
+        InterviewQuestion question = getQuestionWithCheck(questionId, recordId);
+        if (question.getUserAnswer() != null) {
+            throw new BusinessException(ResultCode.QUESTION_ALREADY_ANSWERED);
+        }
+
+        // Step 2: 流式 AI 评分
+        JSONObject scoreResult = aiService.scoreAnswerStream(
+                question.getQuestion(),
+                question.getExpectedPoints(),
+                answer,
+                onChunk);
+
+        // Step 3: 更新题目
+        BigDecimal totalScore = new BigDecimal(scoreResult.getInt("totalScore"));
+        question.setUserAnswer(answer);
+        question.setScore(totalScore);
+        question.setScoreBreakdown(JSONUtil.toJsonStr(scoreResult));
+        question.setFeedback(scoreResult.getStr("feedback"));
+        question.setSupplement(scoreResult.getStr("supplement"));
+        question.setFollowUpQuestion(scoreResult.getStr("followUpQuestion"));
+        question.setAnsweredAt(LocalDateTime.now());
+        questionMapper.updateById(question);
+
+        log.info("流式评分完成: questionId={}, score={}", questionId, totalScore);
+
+        return AnswerResultResponse.builder()
+                .totalScore(totalScore)
+                .correctness(scoreResult.getInt("correctness"))
+                .depth(scoreResult.getInt("depth"))
+                .expression(scoreResult.getInt("expression"))
+                .feedback(scoreResult.getStr("feedback"))
+                .supplement(scoreResult.getStr("supplement"))
+                .followUpQuestion("null".equals(scoreResult.getStr("followUpQuestion"))
+                        ? null : scoreResult.getStr("followUpQuestion"))
+                .build();
+    }
+
     // ==================== 3. 结束面试 ====================
 
     @Override
@@ -428,6 +478,50 @@ public class InterviewServiceImpl implements InterviewService {
         questionMapper.updateById(question);
 
         log.info("追问评分完成: questionId={}, followUpScore={}", questionId, totalScore);
+
+        return FollowUpResultResponse.builder()
+                .totalScore(totalScore)
+                .feedback(scoreResult.getStr("feedback"))
+                .supplement(scoreResult.getStr("supplement"))
+                .build();
+    }
+
+    // ==================== 7.5 流式提交追问（SSE） ====================
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public FollowUpResultResponse submitFollowUpStream(Long userId, Long recordId,
+                                                        Long questionId, String answer,
+                                                        Consumer<String> onChunk) {
+        InterviewRecord record = getRecordWithCheck(recordId, userId);
+        if ("COMPLETED".equals(record.getStatus())) {
+            throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
+        }
+
+        InterviewQuestion question = getQuestionWithCheck(questionId, recordId);
+        if (question.getFollowUpQuestion() == null
+                || "null".equals(question.getFollowUpQuestion())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "该题无追问");
+        }
+        if (question.getFollowUpAnswer() != null) {
+            throw new BusinessException(ResultCode.QUESTION_ALREADY_ANSWERED);
+        }
+
+        JSONObject scoreResult = aiService.scoreFollowUpStream(
+                question.getQuestion(),
+                question.getFollowUpQuestion(),
+                question.getExpectedPoints(),
+                answer,
+                onChunk);
+
+        BigDecimal totalScore = new BigDecimal(scoreResult.getInt("totalScore"));
+        question.setFollowUpAnswer(answer);
+        question.setFollowUpScore(totalScore);
+        question.setFollowUpFeedback(scoreResult.getStr("feedback"));
+        question.setFollowUpAnsweredAt(LocalDateTime.now());
+        questionMapper.updateById(question);
+
+        log.info("流式追问评分完成: questionId={}, followUpScore={}", questionId, totalScore);
 
         return FollowUpResultResponse.builder()
                 .totalScore(totalScore)

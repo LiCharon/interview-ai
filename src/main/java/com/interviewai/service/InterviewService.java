@@ -28,6 +28,12 @@ public interface InterviewService {
     AnswerResultResponse submitAnswer(Long userId, Long recordId, Long questionId, String answer);
 
     /**
+     * 流式提交回答 — AI 边评分边推送（SSE）
+     */
+    AnswerResultResponse submitAnswerStream(Long userId, Long recordId, Long questionId,
+                                            String answer, Consumer<String> onChunk);
+
+    /**
      * 结束面试 — AI 生成报告
      */
     String finishInterview(Long userId, Long recordId);
@@ -58,6 +64,12 @@ public interface InterviewService {
      * 提交追问回答 — AI 评分
      */
     FollowUpResultResponse submitFollowUp(Long userId, Long recordId, Long questionId, String answer);
+
+    /**
+     * 流式提交追问 — AI 边评分边推送（SSE）
+     */
+    FollowUpResultResponse submitFollowUpStream(Long userId, Long recordId, Long questionId,
+                                                String answer, Consumer<String> onChunk);
 
     /**
      * 分析薄弱知识点 — AI 基于全部作答识别薄弱领域

@@ -75,6 +75,61 @@ public class InterviewController {
         return Result.success(response);
     }
 
+    // ========== 2.5 流式提交回答（SSE） ==========
+
+    @PostMapping("/{recordId}/questions/{questionId}/answer-stream")
+    @Operation(summary = "流式提交回答", description = "提交回答后，AI 边评分边通过 SSE 推送反馈文本")
+    @RateLimit(key = "answer_submit", count = 30, time = 1, message = "答题频率过高，请稍后再试")
+    public SseEmitter submitAnswerStream(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            @Parameter(description = "面试记录ID") @PathVariable Long recordId,
+            @Parameter(description = "题目ID") @PathVariable Long questionId,
+            @Validated @RequestBody AnswerSubmitRequest req) {
+        Long userId = (Long) request.getAttribute("userId");
+        response.setBufferSize(0);
+        response.setHeader("X-Accel-Buffering", "no");
+        response.setHeader("Cache-Control", "no-cache, no-transform");
+
+        SseEmitter emitter = new SseEmitter(120_000L);
+
+        CompletableFuture.runAsync(() -> {
+            try {
+                emitter.send(SseEmitter.event()
+                        .name("connected")
+                        .data("SSE 连接已建立，AI 正在评分..."));
+
+                AnswerResultResponse result = interviewService.submitAnswerStream(
+                        userId, recordId, questionId, req.getAnswer(),
+                        chunk -> {
+                            try {
+                                emitter.send(SseEmitter.event()
+                                        .name("content")
+                                        .data(chunk));
+                            } catch (Exception ignored) {}
+                        });
+
+                emitter.send(SseEmitter.event()
+                        .name("result")
+                        .data(result));
+                emitter.complete();
+
+            } catch (Exception e) {
+                log.error("流式评分失败: recordId={}, questionId={}", recordId, questionId, e);
+                try {
+                    emitter.send(SseEmitter.event()
+                            .name("error")
+                            .data(Map.of("message", e.getMessage() != null ? e.getMessage() : "评分失败")));
+                    emitter.completeWithError(e);
+                } catch (Exception ignored) {
+                    emitter.completeWithError(e);
+                }
+            }
+        });
+
+        return emitter;
+    }
+
     // ========== 3. 结束面试（AI 生成报告） ==========
 
     @PostMapping("/{recordId}/finish")
@@ -203,6 +258,61 @@ public class InterviewController {
         FollowUpResultResponse response = interviewService.submitFollowUp(
                 userId, recordId, questionId, req.getAnswer());
         return Result.success(response);
+    }
+
+    // ========== 7.5 流式提交追问（SSE） ==========
+
+    @PostMapping("/{recordId}/questions/{questionId}/follow-up-stream")
+    @Operation(summary = "流式提交追问", description = "提交追问回答后，AI 边评分边通过 SSE 推送反馈")
+    @RateLimit(key = "answer_submit", count = 30, time = 1, message = "答题频率过高，请稍后再试")
+    public SseEmitter submitFollowUpStream(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            @Parameter(description = "面试记录ID") @PathVariable Long recordId,
+            @Parameter(description = "题目ID") @PathVariable Long questionId,
+            @Validated @RequestBody AnswerSubmitRequest req) {
+        Long userId = (Long) request.getAttribute("userId");
+        response.setBufferSize(0);
+        response.setHeader("X-Accel-Buffering", "no");
+        response.setHeader("Cache-Control", "no-cache, no-transform");
+
+        SseEmitter emitter = new SseEmitter(120_000L);
+
+        CompletableFuture.runAsync(() -> {
+            try {
+                emitter.send(SseEmitter.event()
+                        .name("connected")
+                        .data("SSE 连接已建立，AI 正在评分追问..."));
+
+                FollowUpResultResponse result = interviewService.submitFollowUpStream(
+                        userId, recordId, questionId, req.getAnswer(),
+                        chunk -> {
+                            try {
+                                emitter.send(SseEmitter.event()
+                                        .name("content")
+                                        .data(chunk));
+                            } catch (Exception ignored) {}
+                        });
+
+                emitter.send(SseEmitter.event()
+                        .name("result")
+                        .data(result));
+                emitter.complete();
+
+            } catch (Exception e) {
+                log.error("流式追问评分失败: recordId={}, questionId={}", recordId, questionId, e);
+                try {
+                    emitter.send(SseEmitter.event()
+                            .name("error")
+                            .data(Map.of("message", e.getMessage() != null ? e.getMessage() : "评分失败")));
+                    emitter.completeWithError(e);
+                } catch (Exception ignored) {
+                    emitter.completeWithError(e);
+                }
+            }
+        });
+
+        return emitter;
     }
 
     // ========== 8. 薄弱知识点分析 ==========

@@ -123,6 +123,39 @@ public class AiService {
     }
 
     /**
+     * 流式评分 — AI 边生成反馈边推送
+     *
+     * @param onChunk 每收到一段文字就回调一次（给 SSE 推送用）
+     * @return 完整的评分结果 JSONObject
+     */
+    public JSONObject scoreAnswerStream(String question, String expectedPoints,
+                                        String userAnswer, Consumer<String> onChunk) {
+        String systemPrompt = PromptTemplate.buildScoreSystemPrompt();
+        String userPrompt = PromptTemplate.buildScoreUserPrompt(question, expectedPoints, userAnswer);
+
+        String fullResponse = deepSeekClient.chatStream(systemPrompt, userPrompt, 0.3, onChunk);
+        String jsonStr = DeepSeekClient.cleanJson(fullResponse);
+
+        JSONObject result;
+        try {
+            result = JSONUtil.parseObj(jsonStr);
+        } catch (Exception e) {
+            log.error("AI 流式评分返回格式异常: {}", jsonStr);
+            throw new BusinessException(ResultCode.AI_RESPONSE_FORMAT_ERROR,
+                    "AI 评分返回格式异常，请稍后重试");
+        }
+
+        Integer totalScore = result.getInt("totalScore");
+        if (totalScore == null || totalScore < 0 || totalScore > 100) {
+            log.error("AI 流式评分超出有效范围: totalScore={}", totalScore);
+            throw new BusinessException(ResultCode.AI_RESPONSE_FORMAT_ERROR,
+                    "AI 评分结果异常，请稍后重试");
+        }
+
+        return result;
+    }
+
+    /**
      * 生成面试报告（同步版本）
      *
      * @param position      面试岗位
@@ -310,6 +343,38 @@ public class AiService {
         Integer totalScore = result.getInt("totalScore");
         if (totalScore == null || totalScore < 0 || totalScore > 100) {
             log.error("AI 追问评分超出有效范围: totalScore={}", totalScore);
+            throw new BusinessException(ResultCode.AI_RESPONSE_FORMAT_ERROR,
+                    "AI 追问评分结果异常，请稍后重试");
+        }
+
+        return result;
+    }
+
+    /**
+     * 流式追问评分 — AI 边生成反馈边推送
+     */
+    public JSONObject scoreFollowUpStream(String originalQuestion, String followUpQuestion,
+                                           String expectedPoints, String userAnswer,
+                                           Consumer<String> onChunk) {
+        String systemPrompt = PromptTemplate.buildFollowUpScoreSystemPrompt();
+        String userPrompt = PromptTemplate.buildFollowUpScoreUserPrompt(
+                originalQuestion, followUpQuestion, expectedPoints, userAnswer);
+
+        String fullResponse = deepSeekClient.chatStream(systemPrompt, userPrompt, 0.3, onChunk);
+        String jsonStr = DeepSeekClient.cleanJson(fullResponse);
+
+        JSONObject result;
+        try {
+            result = JSONUtil.parseObj(jsonStr);
+        } catch (Exception e) {
+            log.error("AI 流式追问评分返回格式异常: {}", jsonStr);
+            throw new BusinessException(ResultCode.AI_RESPONSE_FORMAT_ERROR,
+                    "AI 追问评分返回格式异常，请稍后重试");
+        }
+
+        Integer totalScore = result.getInt("totalScore");
+        if (totalScore == null || totalScore < 0 || totalScore > 100) {
+            log.error("AI 流式追问评分超出有效范围: totalScore={}", totalScore);
             throw new BusinessException(ResultCode.AI_RESPONSE_FORMAT_ERROR,
                     "AI 追问评分结果异常，请稍后重试");
         }

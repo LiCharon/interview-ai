@@ -40,6 +40,97 @@ export function submitFollowUp(recordId, questionId, answer) {
   return request.post(`/interview/${recordId}/questions/${questionId}/follow-up`, { answer })
 }
 
+/**
+ * 流式提交回答（SSE）— AI 边评分边推送反馈
+ * @returns {AbortController}
+ */
+export function submitAnswerStream(recordId, questionId, answer, onContent, onResult, onError) {
+  return sseRequest(
+    `/interview/${recordId}/questions/${questionId}/answer-stream`,
+    { answer },
+    onContent, onResult, onError
+  )
+}
+
+/**
+ * 流式提交追问（SSE）
+ * @returns {AbortController}
+ */
+export function submitFollowUpStream(recordId, questionId, answer, onContent, onResult, onError) {
+  return sseRequest(
+    `/interview/${recordId}/questions/${questionId}/follow-up-stream`,
+    { answer },
+    onContent, onResult, onError
+  )
+}
+
+/** SSE 通用请求封装 */
+function sseRequest(path, body, onContent, onResult, onError) {
+  const token = localStorage.getItem('token')
+  const controller = new AbortController()
+
+  fetch(`/api${path}`, {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      'Accept': 'text/event-stream'
+    },
+    body: JSON.stringify(body),
+    signal: controller.signal
+  }).then(async response => {
+    if (!response.ok) {
+      const text = await response.text()
+      let msg = text
+      try { const err = JSON.parse(text); msg = err.message || text } catch {}
+      onError({ message: msg })
+      return
+    }
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let currentEvent = ''
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n')
+        buffer = lines.pop() || ''
+
+        for (const line of lines) {
+          if (line.startsWith('event:')) {
+            currentEvent = line.substring(6).trim()
+          } else if (line.startsWith('data:')) {
+            const data = line.substring(5).trim()
+            if (currentEvent === 'content') {
+              onContent(data)
+            } else if (currentEvent === 'result') {
+              try { onResult(JSON.parse(data)) } catch { onResult(data) }
+            } else if (currentEvent === 'error') {
+              try { onError(JSON.parse(data)) } catch { onError({ message: data }) }
+            }
+          }
+        }
+      }
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        onError({ message: '流式读取中断: ' + err.message })
+      }
+    }
+  }).catch(err => {
+    if (err.name !== 'AbortError') {
+      onError({ message: '网络请求失败: ' + err.message })
+    }
+  })
+
+  return controller
+}
+
+
 /** 获取薄弱知识点分析 */
 export function getWeakTopics(recordId) {
   return request.get(`/interview/${recordId}/weak-topics`)

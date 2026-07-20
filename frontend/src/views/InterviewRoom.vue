@@ -39,7 +39,7 @@
       </div>
 
       <!-- 回答区 -->
-      <div class="answer-area card" v-if="!currentQuestion.userAnswer">
+      <div class="answer-area card" v-if="!currentQuestion.userAnswer && !streamingActive">
         <h4>你的回答</h4>
         <el-input v-model="myAnswer" type="textarea" :rows="8"
                   placeholder="在此输入你的回答..."
@@ -49,6 +49,30 @@
                      :disabled="!myAnswer.trim()" @click="handleSubmit">
             {{ submitting ? 'AI 评分中...' : '提交回答' }}
           </el-button>
+        </div>
+      </div>
+
+      <!-- 流式评分中 -->
+      <div class="streaming-area card" v-if="streamingActive && streamingType === 'answer'">
+        <h4><span class="pulse-dot"></span> AI 正在评分...</h4>
+        <div class="streaming-content" v-if="streamingText">
+          <div class="ai-content">{{ streamingText }}</div>
+          <span class="cursor-blink">|</span>
+        </div>
+        <div v-else style="color:var(--color-text-secondary);padding:20px 0;text-align:center">
+          <span class="pulse-dot"></span> AI 正在分析你的回答，请稍候...
+        </div>
+      </div>
+
+      <!-- 流式追问评分中 -->
+      <div class="streaming-area card" v-if="streamingActive && streamingType === 'followUp'">
+        <h4><span class="pulse-dot"></span> AI 正在评分追问...</h4>
+        <div class="streaming-content" v-if="streamingText">
+          <div class="ai-content">{{ streamingText }}</div>
+          <span class="cursor-blink">|</span>
+        </div>
+        <div v-else style="color:var(--color-text-secondary);padding:20px 0;text-align:center">
+          <span class="pulse-dot"></span> AI 正在分析你的追问回答，请稍候...
         </div>
       </div>
 
@@ -164,7 +188,7 @@
 import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getInterviewDetail, submitAnswer, submitFollowUp, finishInterviewStream } from '../api/interview'
+import { getInterviewDetail, submitAnswer, submitFollowUp, submitAnswerStream, submitFollowUpStream, finishInterviewStream } from '../api/interview'
 import { marked } from 'marked'
 
 const route = useRoute()
@@ -186,6 +210,10 @@ const streamingDone = ref(false)
 const followUpAnswer = ref('')
 const submittingFollowUp = ref(false)
 const followUpResults = ref({})
+// 流式评分状态
+const streamingText = ref('')
+const streamingActive = ref(false)
+const streamingType = ref('') // 'answer' | 'followUp'
 
 const currentQuestion = computed(() => questions.value[currentIndex.value] || null)
 
@@ -226,42 +254,94 @@ onMounted(async () => {
 
 async function handleSubmit() {
   submitting.value = true
-  try {
-    const q = currentQuestion.value
-    const res = await submitAnswer(recordId, q.questionId, myAnswer.value)
-    // 更新本地数据
-    q.userAnswer = myAnswer.value
-    q.score = res.data.totalScore
-    q.scoreBreakdown = { correctness: res.data.correctness, depth: res.data.depth, expression: res.data.expression }
-    q.feedback = res.data.feedback
-    q.supplement = res.data.supplement
-    q.followUpQuestion = res.data.followUpQuestion
-    myAnswer.value = ''
-    ElMessage.success(`得分: ${res.data.totalScore}`)
-  } catch {
-    // 错误由拦截器处理
-  } finally {
-    submitting.value = false
-  }
+  const q = currentQuestion.value
+  const answerText = myAnswer.value
+  myAnswer.value = ''
+
+  // 启动流式评分
+  streamingType.value = 'answer'
+  streamingText.value = ''
+  streamingActive.value = true
+
+  submitAnswerStream(
+    recordId, q.questionId, answerText,
+    // onContent: AI 反馈逐字推入
+    (text) => { streamingText.value += text },
+    // onResult: 评分完成
+    (data) => {
+      q.userAnswer = answerText
+      q.score = data.totalScore
+      q.scoreBreakdown = { correctness: data.correctness, depth: data.depth, expression: data.expression }
+      q.feedback = data.feedback
+      q.supplement = data.supplement
+      q.followUpQuestion = data.followUpQuestion
+      streamingActive.value = false
+      submitting.value = false
+      ElMessage.success(`得分: ${data.totalScore}`)
+    },
+    // onError: 出错回退到非流式
+    async (err) => {
+      streamingActive.value = false
+      ElMessage.warning('流式评分异常，切换为同步模式...')
+      try {
+        const res = await submitAnswer(recordId, q.questionId, answerText)
+        q.userAnswer = answerText
+        q.score = res.data.totalScore
+        q.scoreBreakdown = { correctness: res.data.correctness, depth: res.data.depth, expression: res.data.expression }
+        q.feedback = res.data.feedback
+        q.supplement = res.data.supplement
+        q.followUpQuestion = res.data.followUpQuestion
+        ElMessage.success(`得分: ${res.data.totalScore}`)
+      } catch {
+        // 拦截器已处理
+      } finally {
+        submitting.value = false
+      }
+    }
+  )
 }
 
 async function handleFollowUpSubmit() {
   submittingFollowUp.value = true
-  try {
-    const q = currentQuestion.value
-    const res = await submitFollowUp(recordId, q.questionId, followUpAnswer.value)
-    followUpResults.value[q.questionId] = {
-      totalScore: res.data.totalScore,
-      feedback: res.data.feedback,
-      supplement: res.data.supplement
+  const q = currentQuestion.value
+  const fuAnswer = followUpAnswer.value
+  followUpAnswer.value = ''
+
+  streamingType.value = 'followUp'
+  streamingText.value = ''
+  streamingActive.value = true
+
+  submitFollowUpStream(
+    recordId, q.questionId, fuAnswer,
+    (text) => { streamingText.value += text },
+    (data) => {
+      followUpResults.value[q.questionId] = {
+        totalScore: data.totalScore,
+        feedback: data.feedback,
+        supplement: data.supplement
+      }
+      streamingActive.value = false
+      submittingFollowUp.value = false
+      ElMessage.success(`追问得分: ${data.totalScore}`)
+    },
+    async (err) => {
+      streamingActive.value = false
+      ElMessage.warning('流式评分异常，切换为同步模式...')
+      try {
+        const res = await submitFollowUp(recordId, q.questionId, fuAnswer)
+        followUpResults.value[q.questionId] = {
+          totalScore: res.data.totalScore,
+          feedback: res.data.feedback,
+          supplement: res.data.supplement
+        }
+        ElMessage.success(`追问得分: ${res.data.totalScore}`)
+      } catch {
+        // 拦截器已处理
+      } finally {
+        submittingFollowUp.value = false
+      }
     }
-    followUpAnswer.value = ''
-    ElMessage.success(`追问得分: ${res.data.totalScore}`)
-  } catch {
-    // 错误由拦截器处理
-  } finally {
-    submittingFollowUp.value = false
-  }
+  )
 }
 
 function handleSkipFollowUp() {
@@ -437,6 +517,24 @@ function barColor(percent) {
   display: flex;
   justify-content: space-between;
   padding: var(--space-md) 0;
+}
+
+/* 流式评分 */
+.streaming-area {
+  min-height: 180px;
+}
+.streaming-area h4 {
+  font-size: var(--text-base);
+  margin-bottom: var(--space-md);
+}
+.streaming-content {
+  max-height: 300px;
+  overflow-y: auto;
+  line-height: 1.8;
+  padding: var(--space-md);
+  background: var(--color-bg);
+  border-radius: 8px;
+  font-size: var(--text-sm);
 }
 
 /* 流式报告 */
