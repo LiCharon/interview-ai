@@ -3,8 +3,10 @@ package com.interviewai.service.impl;
 import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.interviewai.entity.KnowledgeChunk;
 import com.interviewai.entity.KnowledgeEntry;
 import com.interviewai.entity.SearchEval;
+import com.interviewai.mapper.KnowledgeChunkMapper;
 import com.interviewai.mapper.KnowledgeEntryMapper;
 import com.interviewai.mapper.SearchEvalMapper;
 import com.interviewai.service.EmbeddingService;
@@ -30,6 +32,9 @@ public class HybridSearchServiceImpl implements HybridSearchService {
 
     @Resource
     private KnowledgeEntryMapper knowledgeEntryMapper;
+
+    @Resource
+    private KnowledgeChunkMapper knowledgeChunkMapper;
 
     @Resource
     private SearchEvalMapper searchEvalMapper;
@@ -60,12 +65,45 @@ public class HybridSearchServiceImpl implements HybridSearchService {
         Bm25Index bm25 = buildBm25Index(allEntries);
         List<Long> bm25Ids = bm25.search(keyword, topK * 2);
 
-        // Step 3: 向量语义召回 (取 2×topK)
-        List<KnowledgeEntry> embedCandidates = allEntries.stream()
-                .filter(e -> e.getEmbedding() != null && !e.getEmbedding().isEmpty())
-                .collect(Collectors.toList());
-        List<KnowledgeVO> vectorResults = embeddingService.semanticSearch(keyword, embedCandidates, topK * 2);
-        Set<Long> vectorIds = vectorResults.stream().map(KnowledgeVO::getId).collect(Collectors.toSet());
+        // Step 3: 向量语义召回 — 优先从 chunk 表搜（精度更高），无 chunk 则 fallback 到 entry 表
+        Set<Long> vectorIds = new LinkedHashSet<>();
+        List<KnowledgeChunk> allChunks = knowledgeChunkMapper.selectList(
+                new LambdaQueryWrapper<KnowledgeChunk>()
+                        .in(KnowledgeChunk::getEntryId,
+                                allEntries.stream().map(KnowledgeEntry::getId).collect(Collectors.toList()))
+                        .isNotNull(KnowledgeChunk::getEmbedding)
+                        .ne(KnowledgeChunk::getEmbedding, ""));
+
+        if (!allChunks.isEmpty()) {
+            // Chunk 级向量搜索：query embedding vs 所有 chunk embedding
+            float[] queryEmbedding = embeddingService.embed(keyword);
+            Map<Long, Double> entryBestScore = new HashMap<>(); // entry_id → 最高分
+
+            for (KnowledgeChunk chunk : allChunks) {
+                float[] chunkEmb = embeddingService.parseEmbedding(chunk.getEmbedding());
+                if (chunkEmb == null) continue;
+                double score = embeddingService.cosineSimilarity(queryEmbedding, chunkEmb);
+                double current = entryBestScore.getOrDefault(chunk.getEntryId(), -1.0);
+                if (score > current) {
+                    entryBestScore.put(chunk.getEntryId(), score);
+                }
+            }
+
+            // 按分数降序，取 2×topK
+            vectorIds = entryBestScore.entrySet().stream()
+                    .sorted(Map.Entry.<Long, Double>comparingByValue().reversed())
+                    .limit(topK * 2L)
+                    .map(Map.Entry::getKey)
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+        } else {
+            // Fallback: entry 级语义搜索（无 chunk 时兼容旧逻辑）
+            List<KnowledgeEntry> embedCandidates = allEntries.stream()
+                    .filter(e -> e.getEmbedding() != null && !e.getEmbedding().isEmpty())
+                    .collect(Collectors.toList());
+            List<KnowledgeVO> vectorResults = embeddingService.semanticSearch(keyword, embedCandidates, topK * 2);
+            vectorIds = vectorResults.stream().map(KnowledgeVO::getId)
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+        }
 
         // Step 4: 合并去重
         Set<Long> mergedIds = new LinkedHashSet<>(bm25Ids);

@@ -192,6 +192,50 @@ public class AiService {
     // ==================== 知识库 AI 能力 ====================
 
     /**
+     * AI 语义切分长笔记为独立知识块
+     * <p>
+     * 短笔记（<300字）不做切分，长笔记由 AI 分析主题边界后切分。
+     *
+     * @param content 笔记全文
+     * @return 文本块数组，每块 200-500 字
+     */
+    public JSONArray chunkSemantically(String content) {
+        if (content == null || content.trim().isEmpty()) {
+            return new JSONArray();
+        }
+
+        // 短文本不做切分
+        if (content.length() < 300) {
+            JSONArray arr = new JSONArray();
+            arr.add(content);
+            return arr;
+        }
+
+        try {
+            String systemPrompt = PromptTemplate.buildChunkSystemPrompt();
+            String userPrompt = PromptTemplate.buildChunkUserPrompt(content);
+            String aiResponse = deepSeekClient.chat(systemPrompt, userPrompt, 0.3);
+            String jsonStr = DeepSeekClient.cleanJson(aiResponse);
+
+            JSONArray chunks = JSONUtil.parseArray(jsonStr);
+            if (chunks == null || chunks.isEmpty()) {
+                log.warn("AI 语义切分返回空，回退为整篇单块");
+                JSONArray fallback = new JSONArray();
+                fallback.add(content);
+                return fallback;
+            }
+
+            log.info("AI 语义切分完成: {} 块", chunks.size());
+            return chunks;
+        } catch (Exception e) {
+            log.error("AI 语义切分失败，回退为整篇单块", e);
+            JSONArray fallback = new JSONArray();
+            fallback.add(content);
+            return fallback;
+        }
+    }
+
+    /**
      * AI 自动打标签
      *
      * @return 标签数组 JSON（如 ["Java","HashMap","源码"]）

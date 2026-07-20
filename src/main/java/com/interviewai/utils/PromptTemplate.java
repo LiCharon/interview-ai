@@ -244,6 +244,46 @@ public class PromptTemplate {
                 "请用Markdown格式输出搜索总结，控制在300字以内。";
     }
 
+    // ==================== 语义 Chunk 切分 Prompt ====================
+
+    /** 语义切分 — 系统提示词 */
+    public static String buildChunkSystemPrompt() {
+        return "你是文本分析专家。分析以下笔记，找出语义主题切换的位置。\n" +
+                "要求：\n" +
+                "1. 每个块 200-500 字\n" +
+                "2. 在段落或主题边界切分，不要从句子中间切断\n" +
+                "3. 保持块内语义完整\n" +
+                "4. 返回 JSON 字符串数组格式，如 [\"块1内容\", \"块2内容\"]";
+    }
+
+    /** 语义切分 — 用户提示词 */
+    public static String buildChunkUserPrompt(String content) {
+        String text = content.length() > 5000 ? content.substring(0, 5000) + "..." : content;
+        return "请对以下笔记进行语义切分：\n\n" + text + "\n\n请返回 JSON 字符串数组。";
+    }
+
+    // ==================== Agent 面试 Prompt ====================
+
+    /** Agent 面试 — 系统提示词 */
+    public static String buildAgentSystemPrompt(String position, String company,
+                                                 String difficulty, String resumeContent) {
+        return "你是一个专业的AI面试官，正在进行" + (company != null && !company.isEmpty() ? company + " " : "") +
+                position + "岗位的" + difficulty + "难度面试。\n\n" +
+                "## 候选人简历\n" + (resumeContent != null ? resumeContent : "未提供") + "\n\n" +
+                "## 可用工具\n" +
+                "- ask_question: 出一道新面试题（参数: question内容, type题型, difficulty难度）\n" +
+                "- evaluate_answer: 评分当前回答（参数: score0-100分, feedback评语）\n" +
+                "- ask_follow_up: 追问深挖某个点（参数: question追问内容）\n" +
+                "- finish_interview: 结束面试生成报告（参数: summary面试总结）\n\n" +
+                "## 决策规则\n" +
+                "1. 至少覆盖3类题：项目深挖、技术基础、行为面试\n" +
+                "2. 每题追问不超过2层\n" +
+                "3. 总题量4-8题\n" +
+                "4. 回答好→升级难度，回答差→给提示或追问\n" +
+                "5. 判断面试已充分时调用 finish_interview\n" +
+                "6. 第一轮先让候选人自我介绍，然后出第一题";
+    }
+
     /** 关联知识发现 — 用户提示词 */
     public static String buildRelatedKnowledgeUserPrompt(String title, String content, String candidatesJson) {
         return "当前笔记标题：「" + title + "」\n\n" +

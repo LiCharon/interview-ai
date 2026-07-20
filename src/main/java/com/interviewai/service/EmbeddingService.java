@@ -2,7 +2,9 @@ package com.interviewai.service;
 
 import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONUtil;
+import com.interviewai.entity.KnowledgeChunk;
 import com.interviewai.entity.KnowledgeEntry;
+import com.interviewai.mapper.KnowledgeChunkMapper;
 import com.interviewai.mapper.KnowledgeEntryMapper;
 import com.interviewai.utils.EmbeddingClient;
 import com.interviewai.vo.KnowledgeVO;
@@ -29,6 +31,9 @@ public class EmbeddingService {
 
     @Resource
     private KnowledgeEntryMapper knowledgeEntryMapper;
+
+    @Resource
+    private KnowledgeChunkMapper knowledgeChunkMapper;
 
     @Resource
     private AiService aiService;
@@ -127,25 +132,79 @@ public class EmbeddingService {
     }
 
     /**
-     * 异步 AI 富化：生成 embedding + 打标签 + 写摘要
+     * 异步 AI 富化：语义切分 + embedding + 打标签 + 写摘要
      * <p>
-     * 创建笔记后调用此方法，异步完成全部 AI 处理，避免用户等待。
+     * 长笔记（≥300字）AI 语义切分后逐块生成 embedding；
+     * 短笔记保持整篇一个 embedding（兼容旧逻辑）。
      */
     @Async
     public void generateAndSave(KnowledgeEntry entry) {
+        String content = entry.getContent();
+        if (content == null || content.trim().isEmpty()) {
+            log.warn("笔记内容为空，跳过 embedding 生成: entryId={}", entry.getId());
+            return;
+        }
+
         try {
-            // Step 1: 生成 embedding 向量
-            log.info("开始生成 embedding: entryId={}", entry.getId());
-            float[] embedding = embeddingClient.embed(entry.getContent());
-            entry.setEmbedding(serializeEmbedding(embedding));
-            log.info("Embedding 生成成功: entryId={}, dimensions={}", entry.getId(), embedding.length);
+            // Step 1: 语义切分（长文本）或整篇嵌入（短文本）
+            if (content.length() < 300) {
+                // 短文本：整篇一个 embedding
+                log.info("短笔记整篇嵌入: entryId={}, length={}", entry.getId(), content.length());
+                float[] embedding = embeddingClient.embed(content);
+                entry.setEmbedding(serializeEmbedding(embedding));
+            } else {
+                // 长文本：AI 语义切分后逐块生成 embedding
+                // 先删除旧 chunk
+                knowledgeChunkMapper.delete(
+                        new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<KnowledgeChunk>()
+                                .eq(KnowledgeChunk::getEntryId, entry.getId()));
+
+                JSONArray chunks = aiService.chunkSemantically(content);
+                if (chunks == null || chunks.isEmpty()) {
+                    chunks = new JSONArray();
+                    chunks.add(content);
+                }
+
+                log.info("语义切分完成: entryId={}, chunkCount={}", entry.getId(), chunks.size());
+
+                for (int i = 0; i < chunks.size(); i++) {
+                    String chunkContent = chunks.getStr(i);
+                    if (chunkContent == null || chunkContent.trim().isEmpty()) {
+                        continue;
+                    }
+                    try {
+                        float[] chunkEmbedding = embeddingClient.embed(chunkContent);
+                        KnowledgeChunk chunk = new KnowledgeChunk();
+                        chunk.setEntryId(entry.getId());
+                        chunk.setChunkIndex(i);
+                        chunk.setContent(chunkContent);
+                        chunk.setEmbedding(serializeEmbedding(chunkEmbedding));
+                        knowledgeChunkMapper.insert(chunk);
+                    } catch (Exception e) {
+                        log.error("Chunk embedding 生成失败: entryId={}, chunkIndex={}", entry.getId(), i, e);
+                    }
+                }
+
+                // 保留第一个 chunk 的向量到 entry 表（兼容旧逻辑 + BM25）
+                if (chunks.size() > 0 && chunks.getStr(0) != null) {
+                    // 找对应的 chunk 记录
+                    List<KnowledgeChunk> savedChunks = knowledgeChunkMapper.selectList(
+                            new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<KnowledgeChunk>()
+                                    .eq(KnowledgeChunk::getEntryId, entry.getId())
+                                    .orderByAsc(KnowledgeChunk::getChunkIndex));
+                    if (!savedChunks.isEmpty()) {
+                        entry.setEmbedding(savedChunks.get(0).getEmbedding());
+                    }
+                }
+            }
+            log.info("Embedding 生成完成: entryId={}", entry.getId());
         } catch (Exception e) {
             log.error("Embedding 生成失败: entryId={}", entry.getId(), e);
         }
 
         try {
             // Step 2: AI 自动打标签
-            JSONArray tags = aiService.autoTag(entry.getTitle(), entry.getContent());
+            JSONArray tags = aiService.autoTag(entry.getTitle(), content);
             if (tags != null && !tags.isEmpty()) {
                 List<String> tagList = new ArrayList<>();
                 for (int i = 0; i < tags.size(); i++) {
@@ -160,7 +219,7 @@ public class EmbeddingService {
 
         try {
             // Step 3: AI 生成摘要
-            String summary = aiService.summarize(entry.getContent());
+            String summary = aiService.summarize(content);
             if (summary != null && !summary.isEmpty()) {
                 entry.setAiSummary(summary);
                 log.info("AI 摘要生成成功: entryId={}", entry.getId());
