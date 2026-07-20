@@ -1,0 +1,246 @@
+package com.interviewai.utils;
+
+import lombok.extern.slf4j.Slf4j;
+
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
+
+/**
+ * BM25 关键词索引 — 轻量级全文检索
+ * <p>
+ * 基于 2-gram 分词 + BM25 公式：
+ * score(D,Q) = Σ IDF(qi) × TF(qi,D) × (k1+1) / (TF(qi,D) + k1×(1-b+b×|D|/avgDL))
+ * <p>
+ * 线程安全，所有写操作同步在 indexLock 上。
+ */
+@Slf4j
+public class Bm25Index {
+
+    // BM25 参数
+    private static final double K1 = 1.5;
+    private static final double B = 0.75;
+
+    /** 文档存储: entryId → content */
+    private final Map<Long, String> documents = new HashMap<>();
+
+    /** 倒排索引: term → (entryId → termFrequency) */
+    private final Map<String, Map<Long, Integer>> invertedIndex = new ConcurrentHashMap<>();
+
+    /** 文档频率: term → 包含该term的文档数 */
+    private final Map<String, Integer> docFrequency = new ConcurrentHashMap<>();
+
+    /** 已索引文档总数 */
+    private int totalDocs = 0;
+
+    /** 所有文档平均长度 (词数) */
+    private double avgDocLength = 0;
+
+    private final Object indexLock = new Object();
+
+    /**
+     * 添加文档到索引
+     */
+    public void addDocument(Long entryId, String content) {
+        if (content == null || content.trim().isEmpty()) {
+            return;
+        }
+
+        List<String> tokens = tokenize(content);
+
+        synchronized (indexLock) {
+            // 如果该文档已存在，先从倒排中移除旧的
+            String oldContent = documents.get(entryId);
+            if (oldContent != null) {
+                removeDocumentLocked(entryId, oldContent);
+            }
+
+            documents.put(entryId, content);
+            totalDocs = documents.size();
+
+            Map<String, Integer> termFreqs = new HashMap<>();
+            for (String token : tokens) {
+                termFreqs.merge(token, 1, Integer::sum);
+            }
+
+            for (Map.Entry<String, Integer> tf : termFreqs.entrySet()) {
+                String term = tf.getKey();
+                invertedIndex.computeIfAbsent(term, k -> new ConcurrentHashMap<>())
+                        .put(entryId, tf.getValue());
+                docFrequency.merge(term, 1, Integer::sum);
+            }
+
+            // 更新平均文档长度
+            double totalLen = 0;
+            for (String doc : documents.values()) {
+                totalLen += tokenize(doc).size();
+            }
+            avgDocLength = totalDocs > 0 ? totalLen / totalDocs : 0;
+        }
+    }
+
+    /**
+     * 批量添加文档
+     */
+    public void addDocuments(Map<Long, String> docs) {
+        for (Map.Entry<Long, String> entry : docs.entrySet()) {
+            addDocument(entry.getKey(), entry.getValue());
+        }
+    }
+
+    /**
+     * 移除文档
+     */
+    public void removeDocument(Long entryId) {
+        synchronized (indexLock) {
+            String content = documents.get(entryId);
+            if (content == null) return;
+            removeDocumentLocked(entryId, content);
+        }
+    }
+
+    private void removeDocumentLocked(Long entryId, String content) {
+        List<String> tokens = tokenize(content);
+        Map<String, Integer> termFreqs = new HashMap<>();
+        for (String token : tokens) {
+            termFreqs.merge(token, 1, Integer::sum);
+        }
+
+        for (String term : termFreqs.keySet()) {
+            Map<Long, Integer> postings = invertedIndex.get(term);
+            if (postings != null) {
+                postings.remove(entryId);
+                if (postings.isEmpty()) {
+                    invertedIndex.remove(term);
+                    docFrequency.remove(term);
+                }
+            }
+
+            Integer df = docFrequency.get(term);
+            if (df != null) {
+                if (df <= 1) {
+                    docFrequency.remove(term);
+                } else {
+                    docFrequency.put(term, df - 1);
+                }
+            }
+        }
+
+        documents.remove(entryId);
+        totalDocs = documents.size();
+    }
+
+    /**
+     * BM25 搜索，返回 entryId 列表（按 BM25 分数降序）
+     *
+     * @param query 搜索查询
+     * @param topK  返回条数
+     * @return entryId 列表（有序）
+     */
+    public List<Long> search(String query, int topK) {
+        if (query == null || query.trim().isEmpty() || totalDocs == 0) {
+            return Collections.emptyList();
+        }
+
+        List<String> queryTokens = tokenize(query);
+        if (queryTokens.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        // 去重
+        Set<String> uniqueTokens = new HashSet<>(queryTokens);
+        // 所有候选文档的得分累加器
+        Map<Long, Double> scores = new HashMap<>();
+
+        for (String token : uniqueTokens) {
+            Map<Long, Integer> postings = invertedIndex.get(token);
+            if (postings == null) {
+                continue;
+            }
+
+            int df = postings.size();
+            double idf = Math.log(1.0 + (totalDocs - df + 0.5) / (df + 0.5));
+
+            for (Map.Entry<Long, Integer> posting : postings.entrySet()) {
+                Long docId = posting.getKey();
+                int tf = posting.getValue();
+                String docContent = documents.get(docId);
+                if (docContent == null) continue;
+                int docLen = tokenize(docContent).size();
+
+                double normedTf = tf * (K1 + 1) / (tf + K1 * (1 - B + B * docLen / avgDocLength));
+                double score = idf * normedTf;
+
+                scores.merge(docId, score, Double::sum);
+            }
+        }
+
+        return scores.entrySet().stream()
+                .sorted(Map.Entry.<Long, Double>comparingByValue().reversed())
+                .limit(topK)
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * 获取索引中文档数量
+     */
+    public int size() {
+        return totalDocs;
+    }
+
+    // ==================== 2-gram 分词 ====================
+
+    /**
+     * 针对中文混合英文的 2-gram 分词
+     * <p>
+     * 中文字符相邻组成 bigram：“线程安全” → ["线程","程安","安全"]
+     * 连续英文字母/数字按空格切分，作为整体 term
+     */
+    private List<String> tokenize(String text) {
+        if (text == null || text.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        List<String> tokens = new ArrayList<>();
+        StringBuilder alphaBuffer = new StringBuilder();
+
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+
+            if (Character.isLetterOrDigit(c)) {
+                alphaBuffer.append(c);
+            } else {
+                // 处理积累的英文/数字
+                if (alphaBuffer.length() > 0) {
+                    tokens.add(alphaBuffer.toString().toLowerCase());
+                    alphaBuffer.setLength(0);
+                }
+
+                // 中文: 当前字符和下一个字符组成 bigram
+                if (isCJK(c)) {
+                    if (i + 1 < text.length() && isCJK(text.charAt(i + 1))) {
+                        tokens.add(String.valueOf(c) + text.charAt(i + 1));
+                    } else {
+                        tokens.add(String.valueOf(c));
+                    }
+                }
+            }
+        }
+
+        // 处理尾部
+        if (alphaBuffer.length() > 0) {
+            tokens.add(alphaBuffer.toString().toLowerCase());
+        }
+
+        return tokens;
+    }
+
+    private boolean isCJK(char c) {
+        Character.UnicodeBlock block = Character.UnicodeBlock.of(c);
+        return block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS
+                || block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A
+                || block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_B
+                || block == Character.UnicodeBlock.CJK_COMPATIBILITY_IDEOGRAPHS;
+    }
+}

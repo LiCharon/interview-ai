@@ -6,6 +6,7 @@ import com.interviewai.dto.request.UpdateKnowledgeRequest;
 import com.interviewai.entity.KnowledgeEntry;
 import com.interviewai.mapper.KnowledgeEntryMapper;
 import com.interviewai.service.EmbeddingService;
+import com.interviewai.service.HybridSearchService;
 import com.interviewai.service.KnowledgeService;
 import com.interviewai.utils.EmbeddingClient;
 import com.interviewai.vo.KnowledgeVO;
@@ -45,6 +46,9 @@ public class KnowledgeController {
 
     @Resource
     private EmbeddingService embeddingService;
+
+    @Resource
+    private HybridSearchService hybridSearchService;
 
     @GetMapping("/list")
     @Operation(summary = "笔记列表", description = "分页查询当前用户的笔记，可按分类/关键词筛选")
@@ -116,6 +120,35 @@ public class KnowledgeController {
             @Parameter(description = "搜索查询（自然语言）") @RequestParam String keyword,
             @Parameter(description = "返回条数") @RequestParam(defaultValue = "5") @Min(1) @Max(20) int topK) {
         return Result.success(knowledgeService.ragSearchWithSummary(keyword, userId, topK));
+    }
+
+    // ==================== 混合检索（BM25 + 向量 + Reranker） ====================
+
+    @GetMapping("/hybrid-search")
+    @Operation(summary = "混合检索", description = "BM25 关键词 + Embedding 向量 → 合并去重 → Reranker 精排，返回 Top K 结果")
+    public Result<List<KnowledgeVO>> hybridSearch(
+            @Parameter(description = "用户ID（从Token解析）") @RequestAttribute("userId") Long userId,
+            @Parameter(description = "搜索查询（自然语言）") @RequestParam String keyword,
+            @Parameter(description = "返回条数") @RequestParam(defaultValue = "5") @Min(1) @Max(20) int topK) {
+        return Result.success(hybridSearchService.hybridSearch(keyword, userId, topK));
+    }
+
+    @GetMapping("/search-compare")
+    @Operation(summary = "三路检索对比", description = "同时返回 BM25 / 向量 / 混合 三路检索结果 + 耗时统计，用于评估检索质量")
+    public Result<Object> searchCompare(
+            @Parameter(description = "用户ID（从Token解析）") @RequestAttribute("userId") Long userId,
+            @Parameter(description = "搜索查询（自然语言）") @RequestParam String keyword,
+            @Parameter(description = "返回条数") @RequestParam(defaultValue = "5") @Min(1) @Max(20) int topK) {
+        return Result.success(hybridSearchService.searchCompare(keyword, userId, topK));
+    }
+
+    @GetMapping("/eval-recall")
+    @Operation(summary = "检索质量评估", description = "基于标注数据集计算三路检索的 recall@K 和 MRR")
+    public Result<Object> evalRecall(
+            @Parameter(description = "用户ID（从Token解析）") @RequestAttribute("userId") Long userId,
+            @Parameter(description = "评估分组（默认 baseline）") @RequestParam(defaultValue = "baseline") String evalGroup,
+            @Parameter(description = "Top K") @RequestParam(defaultValue = "5") @Min(1) @Max(20) int topK) {
+        return Result.success(hybridSearchService.evalRecall(userId, evalGroup, topK));
     }
 
     @GetMapping("/{id}/related")

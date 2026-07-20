@@ -1,0 +1,395 @@
+package com.interviewai.service.impl;
+
+import cn.hutool.json.JSONArray;
+import cn.hutool.json.JSONUtil;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.interviewai.entity.KnowledgeEntry;
+import com.interviewai.entity.SearchEval;
+import com.interviewai.mapper.KnowledgeEntryMapper;
+import com.interviewai.mapper.SearchEvalMapper;
+import com.interviewai.service.EmbeddingService;
+import com.interviewai.service.HybridSearchService;
+import com.interviewai.utils.Bm25Index;
+import com.interviewai.utils.DeepSeekClient;
+import com.interviewai.utils.RerankerClient;
+import com.interviewai.vo.KnowledgeVO;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+
+import javax.annotation.Resource;
+import java.util.*;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
+
+/**
+ * 混合检索服务实现 — BM25 + 向量 + Reranker 三阶段管道
+ */
+@Slf4j
+@Service
+public class HybridSearchServiceImpl implements HybridSearchService {
+
+    @Resource
+    private KnowledgeEntryMapper knowledgeEntryMapper;
+
+    @Resource
+    private SearchEvalMapper searchEvalMapper;
+
+    @Resource
+    private EmbeddingService embeddingService;
+
+    @Resource
+    private RerankerClient rerankerClient;
+
+    @Resource
+    private DeepSeekClient deepSeekClient;
+
+    // ==================== 混合检索 ====================
+
+    @Override
+    public List<KnowledgeVO> hybridSearch(String keyword, Long userId, int topK) {
+        // Step 1: 加载该用户所有笔记
+        List<KnowledgeEntry> allEntries = knowledgeEntryMapper.selectList(
+                new LambdaQueryWrapper<KnowledgeEntry>()
+                        .eq(KnowledgeEntry::getUserId, userId));
+
+        if (allEntries.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        // Step 2: BM25 关键词召回 (取 2×topK)
+        Bm25Index bm25 = buildBm25Index(allEntries);
+        List<Long> bm25Ids = bm25.search(keyword, topK * 2);
+
+        // Step 3: 向量语义召回 (取 2×topK)
+        List<KnowledgeEntry> embedCandidates = allEntries.stream()
+                .filter(e -> e.getEmbedding() != null && !e.getEmbedding().isEmpty())
+                .collect(Collectors.toList());
+        List<KnowledgeVO> vectorResults = embeddingService.semanticSearch(keyword, embedCandidates, topK * 2);
+        Set<Long> vectorIds = vectorResults.stream().map(KnowledgeVO::getId).collect(Collectors.toSet());
+
+        // Step 4: 合并去重
+        Set<Long> mergedIds = new LinkedHashSet<>(bm25Ids);
+        mergedIds.addAll(vectorIds);
+
+        if (mergedIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        // Step 5: Reranker 精排
+        Map<Long, String> candidateDocs = new LinkedHashMap<>();
+        for (Long id : mergedIds) {
+            for (KnowledgeEntry entry : allEntries) {
+                if (entry.getId().equals(id)) {
+                    candidateDocs.put(id, entry.getContent() != null ? entry.getContent() : "");
+                    break;
+                }
+            }
+        }
+
+        List<RerankerClient.ScoredDoc> reranked = rerankerClient.rerank(keyword, candidateDocs, topK);
+
+        // Step 6: 构建返回结果
+        Map<Long, KnowledgeEntry> entryMap = allEntries.stream()
+                .collect(Collectors.toMap(KnowledgeEntry::getId, e -> e, (a, b) -> a));
+
+        List<KnowledgeVO> results = new ArrayList<>();
+        for (RerankerClient.ScoredDoc doc : reranked) {
+            KnowledgeEntry entry = entryMap.get(doc.entryId);
+            if (entry != null) {
+                KnowledgeVO vo = toVO(entry);
+                vo.setSimilarityScore(doc.relevanceScore);
+                results.add(vo);
+            }
+        }
+
+        log.info("混合检索完成: keyword={}, bm25召回={}, 向量召回={}, 合并={}, 最终={}",
+                keyword, bm25Ids.size(), vectorIds.size(), mergedIds.size(), results.size());
+        return results;
+    }
+
+    // ==================== 三路检索对比 ====================
+
+    @Override
+    public Map<String, Object> searchCompare(String keyword, Long userId, int topK) {
+        Map<String, Object> report = new LinkedHashMap<>();
+        report.put("keyword", keyword);
+        report.put("topK", topK);
+
+        List<KnowledgeEntry> allEntries = knowledgeEntryMapper.selectList(
+                new LambdaQueryWrapper<KnowledgeEntry>()
+                        .eq(KnowledgeEntry::getUserId, userId));
+
+        boolean empty = allEntries.isEmpty();
+        report.put("totalNotes", allEntries.size());
+
+        // 1. BM25
+        long bm25Start = System.currentTimeMillis();
+        List<Long> bm25Ids = Collections.emptyList();
+        if (!empty) {
+            Bm25Index bm25 = buildBm25Index(allEntries);
+            bm25Ids = bm25.search(keyword, topK);
+        }
+        long bm25Time = System.currentTimeMillis() - bm25Start;
+        report.put("bm25Results", toIdList(allEntries, bm25Ids));
+        report.put("bm25Ms", bm25Time);
+
+        // 2. 向量
+        long vecStart = System.currentTimeMillis();
+        List<KnowledgeVO> vecResults = Collections.emptyList();
+        if (!empty) {
+            List<KnowledgeEntry> embedCandidates = allEntries.stream()
+                    .filter(e -> e.getEmbedding() != null && !e.getEmbedding().isEmpty())
+                    .collect(Collectors.toList());
+            vecResults = embeddingService.semanticSearch(keyword, embedCandidates, topK);
+        }
+        long vecTime = System.currentTimeMillis() - vecStart;
+        report.put("vectorResults", vecResults);
+        report.put("vectorMs", vecTime);
+
+        // 3. 混合
+        long hybStart = System.currentTimeMillis();
+        List<KnowledgeVO> hybResults = hybridSearch(keyword, userId, topK);
+        long hybTime = System.currentTimeMillis() - hybStart;
+        report.put("hybridResults", hybResults);
+        report.put("hybridMs", hybTime);
+
+        log.info("三路检索对比完成: keyword={}, bm25={}ms, vector={}ms, hybrid={}ms",
+                keyword, bm25Time, vecTime, hybTime);
+        return report;
+    }
+
+    // ==================== 检索质量评估 ====================
+
+    @Override
+    public Map<String, Object> evalRecall(Long userId, String evalGroup, int topK) {
+        // 加载评估数据集
+        List<SearchEval> evalList = searchEvalMapper.selectList(
+                new LambdaQueryWrapper<SearchEval>()
+                        .eq(SearchEval::getEvalGroup, evalGroup));
+
+        if (evalList.isEmpty()) {
+            return Map.of("message", "评估数据集为空，请先添加标注数据",
+                    "evalGroup", evalGroup);
+        }
+
+        // 预加载所有笔记
+        List<KnowledgeEntry> allEntries = knowledgeEntryMapper.selectList(
+                new LambdaQueryWrapper<KnowledgeEntry>()
+                        .eq(KnowledgeEntry::getUserId, userId));
+
+        Bm25Index bm25 = buildBm25Index(allEntries);
+        List<KnowledgeEntry> embedCandidates = allEntries.stream()
+                .filter(e -> e.getEmbedding() != null && !e.getEmbedding().isEmpty())
+                .collect(Collectors.toList());
+
+        // 三路各自的 recall@K 累加
+        double bm25RecallSum = 0, vecRecallSum = 0, hybRecallSum = 0;
+        double bm25MrrSum = 0, vecMrrSum = 0, hybMrrSum = 0;
+        int count = evalList.size();
+
+        for (SearchEval eval : evalList) {
+            Set<Long> relevant = parseRelevantIds(eval.getRelevantEntryIds());
+            if (relevant.isEmpty()) {
+                count--;
+                continue;
+            }
+
+            // BM25
+            List<Long> bm25Ids = bm25.search(eval.getKeyword(), topK);
+            bm25RecallSum += recallAtK(relevant, bm25Ids);
+            bm25MrrSum += mrr(relevant, bm25Ids);
+
+            // 向量
+            List<KnowledgeVO> vecResults = embeddingService.semanticSearch(
+                    eval.getKeyword(), embedCandidates, topK);
+            List<Long> vecIds = vecResults.stream().map(KnowledgeVO::getId).collect(Collectors.toList());
+            vecRecallSum += recallAtK(relevant, vecIds);
+            vecMrrSum += mrr(relevant, vecIds);
+
+            // 混合
+            List<KnowledgeVO> hybResults = hybridSearch(eval.getKeyword(), userId, topK);
+            List<Long> hybIds = hybResults.stream().map(KnowledgeVO::getId).collect(Collectors.toList());
+            hybRecallSum += recallAtK(relevant, hybIds);
+            hybMrrSum += mrr(relevant, hybIds);
+        }
+
+        if (count == 0) {
+            return Map.of("message", "评估数据集中无有效标注");
+        }
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("evalGroup", evalGroup);
+        result.put("topK", topK);
+        result.put("evalCount", count);
+
+        Map<String, Object> recall = new LinkedHashMap<>();
+        recall.put("bm25", round2(bm25RecallSum / count));
+        recall.put("vector", round2(vecRecallSum / count));
+        recall.put("hybrid", round2(hybRecallSum / count));
+        result.put("recall@K", recall);
+
+        Map<String, Object> mrrMap = new LinkedHashMap<>();
+        mrrMap.put("bm25", round2(bm25MrrSum / count));
+        mrrMap.put("vector", round2(vecMrrSum / count));
+        mrrMap.put("hybrid", round2(hybMrrSum / count));
+        result.put("MRR", mrrMap);
+
+        log.info("检索质量评估完成: group={}, count={}, recall@{} = bm25={} vec={} hyb={}",
+                evalGroup, count, topK,
+                recall.get("bm25"), recall.get("vector"), recall.get("hybrid"));
+
+        return result;
+    }
+
+    // ==================== 混合检索 + AI 流式问答 ====================
+
+    @Override
+    public void hybridSearchAndAnswerStream(String keyword, Long userId, int topK,
+                                            Consumer<String> onSources,
+                                            Consumer<String> onChunk,
+                                            Consumer<String> onDone) {
+        // Step 1: 混合检索
+        List<KnowledgeVO> results = hybridSearch(keyword, userId, topK);
+
+        // Step 2: 推送来源
+        String sourcesJson = JSONUtil.toJsonStr(
+                results.stream().map(vo -> {
+                    Map<String, Object> m = new HashMap<>();
+                    m.put("id", vo.getId());
+                    m.put("title", vo.getTitle());
+                    m.put("score", Math.round(vo.getSimilarityScore() * 10000.0) / 10000.0);
+                    return m;
+                }).collect(Collectors.toList()));
+        onSources.accept(sourcesJson);
+
+        if (results.isEmpty()) {
+            onDone.accept("暂无相关笔记，请先创建一些笔记。");
+            return;
+        }
+
+        // Step 3: 构建上下文，流式生成回答
+        StringBuilder context = new StringBuilder();
+        for (int i = 0; i < results.size(); i++) {
+            KnowledgeVO vo = results.get(i);
+            context.append("【笔记").append(i + 1).append("】").append(vo.getTitle()).append("\n");
+            String content = vo.getContent();
+            if (content != null) {
+                context.append(content, 0, Math.min(content.length(), 800)).append("\n\n");
+            }
+        }
+
+        String systemPrompt = "你是一个知识库问答助手。基于用户提供的笔记内容回答问题，不要编造信息。如果笔记中没有相关内容，请如实告知。";
+        String userPrompt = "用户问题：" + keyword + "\n\n相关笔记内容：\n" + context;
+
+        // Step 4: 流式生成 (直接调 deepSeekClient，不经过 AiService)
+        com.interviewai.utils.DeepSeekClient deepSeekClient =
+                getDeepSeekClient();
+
+        String fullAnswer = deepSeekClient.chatStream(systemPrompt, userPrompt, 0.5, onChunk);
+        onDone.accept(fullAnswer);
+    }
+
+    // ==================== 私有方法 ====================
+
+    /**
+     * 构建 BM25 索引
+     */
+    private Bm25Index buildBm25Index(List<KnowledgeEntry> entries) {
+        Bm25Index bm25 = new Bm25Index();
+        Map<Long, String> docs = new HashMap<>();
+        for (KnowledgeEntry entry : entries) {
+            String content = entry.getTitle() + " " + (entry.getContent() != null ? entry.getContent() : "");
+            docs.put(entry.getId(), content);
+        }
+        bm25.addDocuments(docs);
+        return bm25;
+    }
+
+    /**
+     * 根据 ID 列表构建简要结果（仅 id + title）
+     */
+    private List<Map<String, Object>> toIdList(List<KnowledgeEntry> allEntries, List<Long> ids) {
+        Map<Long, KnowledgeEntry> map = allEntries.stream()
+                .collect(Collectors.toMap(KnowledgeEntry::getId, e -> e, (a, b) -> a));
+        return ids.stream()
+                .filter(map::containsKey)
+                .map(id -> {
+                    Map<String, Object> m = new HashMap<>();
+                    m.put("id", id);
+                    m.put("title", map.get(id).getTitle());
+                    return m;
+                })
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * 解析标注的相关笔记 ID
+     */
+    private Set<Long> parseRelevantIds(String json) {
+        if (json == null || json.trim().isEmpty()) {
+            return Collections.emptySet();
+        }
+        try {
+            JSONArray arr = JSONUtil.parseArray(json);
+            Set<Long> ids = new HashSet<>();
+            for (int i = 0; i < arr.size(); i++) {
+                ids.add(arr.getLong(i));
+            }
+            return ids;
+        } catch (Exception e) {
+            log.warn("解析标注数据失败: {}", json);
+            return Collections.emptySet();
+        }
+    }
+
+    /**
+     * Recall@K: 召回的 K 个结果中有多少是相关的 / 相关文档总数
+     */
+    private double recallAtK(Set<Long> relevant, List<Long> retrieved) {
+        if (relevant.isEmpty()) return 0;
+        long hit = retrieved.stream().filter(relevant::contains).count();
+        return (double) hit / relevant.size();
+    }
+
+    /**
+     * MRR (Mean Reciprocal Rank): 第一个相关文档的排名的倒数
+     */
+    private double mrr(Set<Long> relevant, List<Long> retrieved) {
+        for (int i = 0; i < retrieved.size(); i++) {
+            if (relevant.contains(retrieved.get(i))) {
+                return 1.0 / (i + 1);
+            }
+        }
+        return 0;
+    }
+
+    private double round2(double v) {
+        return Math.round(v * 100.0) / 100.0;
+    }
+
+    private KnowledgeVO toVO(KnowledgeEntry entry) {
+        KnowledgeVO vo = new KnowledgeVO();
+        vo.setId(entry.getId());
+        vo.setUserId(entry.getUserId());
+        vo.setTitle(entry.getTitle());
+        vo.setContent(entry.getContent());
+        vo.setCategory(entry.getCategory());
+        vo.setCategoryName(KnowledgeVO.categoryToName(entry.getCategory()));
+        vo.setSubcategory(entry.getSubcategory());
+        vo.setTags(entry.getTags());
+        vo.setSourceUrl(entry.getSourceUrl());
+        vo.setIsPublic(entry.getIsPublic());
+        vo.setAiSummary(entry.getAiSummary());
+        vo.setViewCount(entry.getViewCount());
+        vo.setCreatedAt(entry.getCreatedAt());
+        vo.setUpdatedAt(entry.getUpdatedAt());
+        return vo;
+    }
+
+    /**
+     * 获取 DeepSeekClient（Spring 容器获取）
+     */
+    private com.interviewai.utils.DeepSeekClient getDeepSeekClient() {
+        return deepSeekClient;
+    }
+}

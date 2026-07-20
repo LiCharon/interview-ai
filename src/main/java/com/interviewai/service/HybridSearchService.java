@@ -1,0 +1,60 @@
+package com.interviewai.service;
+
+import com.interviewai.vo.KnowledgeVO;
+
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+
+/**
+ * 混合检索服务 — BM25 关键词 + Embedding 向量 → 合并去重 → Reranker 精排
+ */
+public interface HybridSearchService {
+
+    /**
+     * 混合检索：BM25 + 向量 → 合并去重 → Reranker 精排
+     *
+     * @param keyword 搜索查询
+     * @param userId  用户ID
+     * @param topK    返回条数
+     * @return 精排后的笔记列表
+     */
+    List<KnowledgeVO> hybridSearch(String keyword, Long userId, int topK);
+
+    /**
+     * 三路检索对比：同时返回 BM25 / 向量 / 混合 三路结果 + 耗时
+     *
+     * @param keyword 搜索查询
+     * @param userId  用户ID
+     * @param topK    每路返回条数
+     * @return 三路对比结果 Map
+     */
+    Map<String, Object> searchCompare(String keyword, Long userId, int topK);
+
+    /**
+     * 检索质量评估：基于标注数据集计算 recall@K 和 MRR
+     *
+     * @param userId    用户ID
+     * @param evalGroup 评估分组
+     * @param topK      评估的 Top K
+     * @return 评估报告
+     */
+    Map<String, Object> evalRecall(Long userId, String evalGroup, int topK);
+
+    /**
+     * 混合检索 + AI 流式问答
+     * <p>
+     * 先检索召回 Top-K 笔记，然后 DeepSeek 流式生成 AI 回答。
+     *
+     * @param keyword  搜索查询
+     * @param userId   用户ID
+     * @param topK     召回条数
+     * @param onSources 检索完成后回调（推送来源列表）
+     * @param onChunk  AI 逐 token 回调
+     * @param onDone   生成完成回调
+     */
+    void hybridSearchAndAnswerStream(String keyword, Long userId, int topK,
+                                     Consumer<String> onSources,
+                                     Consumer<String> onChunk,
+                                     Consumer<String> onDone);
+}
