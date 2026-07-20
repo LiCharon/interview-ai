@@ -253,4 +253,19 @@ public class InterviewController {
         String jd = aiService.generateJd(company, position, jobType);
         return Result.success(Map.of("jd", jd));
     }
+
+    // ========== 12. AI 简历分析 ==========
+
+    @PostMapping("/resume/analyze")
+    @Operation(summary = "AI 简历分析", description = "分析简历质量，给出评分、亮点、不足和改进建议")
+    @RateLimit(key = "resume_analyze", count = 10, time = 1, message = "简历分析频率过高，请稍后再试")
+    public Result<Map<String, Object>> analyzeResume(
+            HttpServletRequest request,
+            @Parameter(description = "简历文本") @RequestParam String resumeContent,
+            @Parameter(description = "目标岗位（可选）") @RequestParam(required = false) String position) {
+        Long userId = (Long) request.getAttribute("userId");
+        log.info("用户 {} 请求简历分析, position={}", userId, position);
+        cn.hutool.json.JSONObject result = aiService.analyzeResume(resumeContent, position);
+        return Result.success("简历分析完成", result);
+    }
 }

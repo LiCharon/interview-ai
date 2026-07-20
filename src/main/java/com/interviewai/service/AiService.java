@@ -367,4 +367,44 @@ public class AiService {
             return new JSONArray();
         }
     }
+
+    // ==================== 简历分析 ====================
+
+    /**
+     * AI 分析简历质量
+     *
+     * @param resumeContent 简历文本
+     * @param position      目标岗位（可选，null 表示不评估岗位匹配度）
+     * @return JSONObject — {overallScore, highlights[], weaknesses[], suggestions[], positionMatch?}
+     */
+    public JSONObject analyzeResume(String resumeContent, String position) {
+        String systemPrompt = PromptTemplate.buildResumeAnalysisSystemPrompt();
+        String userPrompt = PromptTemplate.buildResumeAnalysisUserPrompt(resumeContent, position);
+
+        String aiResponse = deepSeekClient.chat(systemPrompt, userPrompt, 0.5);
+        String jsonStr = DeepSeekClient.cleanJson(aiResponse);
+
+        JSONObject result;
+        try {
+            result = JSONUtil.parseObj(jsonStr);
+        } catch (Exception e) {
+            log.error("AI 简历分析返回格式异常: {}", jsonStr);
+            throw new BusinessException(ResultCode.AI_RESPONSE_FORMAT_ERROR,
+                    "AI 简历分析返回格式异常，请稍后重试");
+        }
+
+        Integer overallScore = result.getInt("overallScore");
+        if (overallScore == null || overallScore < 0 || overallScore > 100) {
+            log.error("AI 简历分析评分超出有效范围: overallScore={}", overallScore);
+            throw new BusinessException(ResultCode.AI_RESPONSE_FORMAT_ERROR,
+                    "AI 简历分析结果异常，请稍后重试");
+        }
+
+        log.info("AI 简历分析完成: overallScore={}, highlights={}, weaknesses={}",
+                overallScore,
+                result.getJSONArray("highlights") != null ? result.getJSONArray("highlights").size() : 0,
+                result.getJSONArray("weaknesses") != null ? result.getJSONArray("weaknesses").size() : 0);
+
+        return result;
+    }
 }

@@ -55,6 +55,13 @@ export function saveFeedbackToKnowledge(recordId, questionId) {
   return request.post(`/interview/${recordId}/questions/${questionId}/save-to-knowledge`)
 }
 
+/** AI 分析简历 */
+export function analyzeResume(resumeContent, position) {
+  return request.post('/interview/resume/analyze', null, {
+    params: { resumeContent, position }
+  })
+}
+
 /** 上传简历文件 */
 export function uploadResume(file) {
   const formData = new FormData()

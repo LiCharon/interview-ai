@@ -94,7 +94,13 @@
 
         <!-- 简历 -->
         <div class="card">
-          <h3 class="section-title">我的简历</h3>
+          <h3 class="section-title">
+            我的简历
+            <el-button v-if="form.resumeContent.trim()" size="small" type="warning"
+                       :loading="resumeAnalyzing" @click="handleAnalyzeResume">
+              🤖 AI 分析简历
+            </el-button>
+          </h3>
           <el-tabs v-model="resumeTab">
             <el-tab-pane label="粘贴文本" name="text">
               <el-form-item prop="resumeContent" label-width="0">
@@ -117,6 +123,66 @@
           </el-tabs>
         </div>
 
+        <!-- 简历分析结果弹窗 -->
+        <el-dialog v-model="showResumeAnalysis" title="🤖 AI 简历分析" width="650px" top="5vh">
+          <div v-if="resumeAnalysis" class="resume-analysis">
+            <!-- 综合评分 -->
+            <div class="analysis-score-row">
+              <div class="analysis-score-ring">
+                <el-progress type="circle" :percentage="resumeAnalysis.overallScore || 0"
+                             :color="resumeScoreColor(resumeAnalysis.overallScore)"
+                             :stroke-width="12" :width="120">
+                  <span class="score-text">{{ resumeAnalysis.overallScore || '?' }}分</span>
+                </el-progress>
+              </div>
+              <div class="analysis-score-desc">
+                <h4>简历综合评分</h4>
+                <p>基于内容完整性、表达清晰度、量化成果、格式规范等维度评估</p>
+              </div>
+            </div>
+
+            <!-- 匹配度（有岗位时展示） -->
+            <div v-if="resumeAnalysis.positionMatch" class="analysis-section" style="margin-top:16px">
+              <h4>🎯 岗位匹配度：{{ resumeAnalysis.positionMatch.score }}分</h4>
+              <p style="color:var(--color-text-secondary);white-space:pre-wrap">{{ resumeAnalysis.positionMatch.analysis }}</p>
+              <div v-if="resumeAnalysis.positionMatch.missingSkills?.length" style="margin-top:8px">
+                <el-tag v-for="(skill, i) in resumeAnalysis.positionMatch.missingSkills"
+                        :key="i" type="danger" size="small" style="margin:2px 4px">
+                  {{ skill }}
+                </el-tag>
+              </div>
+            </div>
+
+            <!-- 亮点 -->
+            <div class="analysis-section" v-if="resumeAnalysis.highlights?.length">
+              <h4>✅ 亮点</h4>
+              <ul>
+                <li v-for="(h, i) in resumeAnalysis.highlights" :key="i">{{ h }}</li>
+              </ul>
+            </div>
+
+            <!-- 不足 -->
+            <div class="analysis-section" v-if="resumeAnalysis.weaknesses?.length">
+              <h4>⚠️ 不足</h4>
+              <ul>
+                <li v-for="(w, i) in resumeAnalysis.weaknesses" :key="i">{{ w }}</li>
+              </ul>
+            </div>
+
+            <!-- 改进建议 -->
+            <div class="analysis-section" v-if="resumeAnalysis.suggestions?.length">
+              <h4>💡 改进建议</h4>
+              <ol>
+                <li v-for="(s, i) in resumeAnalysis.suggestions" :key="i">{{ s }}</li>
+              </ol>
+            </div>
+          </div>
+          <template #footer>
+            <el-button @click="showResumeAnalysis = false">关闭</el-button>
+            <el-button type="primary" @click="showResumeAnalysis = false">知道了，我去改</el-button>
+          </template>
+        </el-dialog>
+
         <!-- 提交 -->
         <el-form-item label-width="0">
           <el-button type="primary" size="large" :loading="submitting" @click="handleStart"
@@ -137,7 +203,7 @@ import { ref, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import NavBar from '../components/NavBar.vue'
-import { startInterview, generateJd, uploadResume } from '../api/interview'
+import { startInterview, generateJd, uploadResume, analyzeResume } from '../api/interview'
 
 const router = useRouter()
 const formRef = ref(null)
@@ -146,6 +212,10 @@ const jdLoading = ref(false)
 const resumeUploading = ref(false)
 const resumeTab = ref('text')
 const fileList = ref([])
+// 简历分析状态
+const resumeAnalyzing = ref(false)
+const showResumeAnalysis = ref(false)
+const resumeAnalysis = ref(null)
 
 const form = reactive({
   position: '',
@@ -166,6 +236,31 @@ const rules = {
   resumeContent: [
     { required: true, message: '请粘贴简历内容或上传PDF文件', trigger: 'change' }
   ]
+}
+
+async function handleAnalyzeResume() {
+  if (!form.resumeContent.trim()) {
+    ElMessage.warning('请先填写简历内容')
+    return
+  }
+  resumeAnalyzing.value = true
+  try {
+    const res = await analyzeResume(form.resumeContent, form.position || null)
+    resumeAnalysis.value = res.data
+    showResumeAnalysis.value = true
+    ElMessage.success('简历分析完成')
+  } catch {
+    // 拦截器已处理
+  } finally {
+    resumeAnalyzing.value = false
+  }
+}
+
+function resumeScoreColor(score) {
+  if (!score) return '#909399'
+  if (score >= 80) return '#67c23a'
+  if (score >= 60) return '#e6a23c'
+  return '#f56c6c'
 }
 
 async function handleFileChange(file) {
@@ -234,5 +329,39 @@ async function handleStart() {
   display: flex;
   align-items: center;
   gap: var(--space-sm);
+}
+
+/* 简历分析 */
+.resume-analysis .analysis-score-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-lg);
+  padding-bottom: var(--space-md);
+  border-bottom: 1px solid var(--color-border);
+}
+.resume-analysis .analysis-score-desc h4 {
+  margin: 0 0 4px 0;
+}
+.resume-analysis .analysis-score-desc p {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  margin: 0;
+}
+.resume-analysis .analysis-section {
+  margin-top: var(--space-md);
+}
+.resume-analysis .analysis-section h4 {
+  margin-bottom: var(--space-xs);
+}
+.resume-analysis .analysis-section ul,
+.resume-analysis .analysis-section ol {
+  padding-left: 20px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.8;
+}
+.score-text {
+  font-size: 24px;
+  font-weight: 700;
 }
 </style>

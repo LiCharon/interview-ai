@@ -360,4 +360,46 @@ public class PromptTemplate {
                 "对于每条关联笔记，返回 id 和 reason。\n" +
                 "返回 JSON 数组：[{\"id\": 1, \"reason\": \"都涉及HashMap的线程安全问题\"}]";
     }
+
+    // ==================== 简历分析 Prompt ====================
+
+    /** 简历分析 — 系统提示词 */
+    public static String buildResumeAnalysisSystemPrompt() {
+        return "你是一名资深的HR和职业规划顾问，拥有10年以上招聘经验，阅过上万份简历。" +
+                "你擅长发现简历中的亮点与问题，给出具体、可操作的改进建议。" +
+                "你的分析应专业、客观、具体，避免泛泛而谈。" +
+                "请严格按照JSON格式返回，不要添加任何额外的解释文字。";
+    }
+
+    /** 简历分析 — 用户提示词 */
+    public static String buildResumeAnalysisUserPrompt(String resumeContent, String position) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("请分析以下候选人的简历");
+        if (position != null && !position.isEmpty()) {
+            sb.append("（目标岗位：").append(position).append("）");
+        }
+        sb.append("：\n\n");
+        sb.append("【候选人简历】\n").append(resumeContent).append("\n\n");
+
+        sb.append("请从以下维度分析：\n");
+        sb.append("1. overallScore：简历整体质量评分(0-100)，从内容完整性、表达清晰度、量化成果、格式规范性等维度综合评估\n");
+        sb.append("2. highlights[]：简历亮点（3-5条），指出写得好的地方\n");
+        sb.append("3. weaknesses[]：不足之处（3-5条），指出存在的问题\n");
+        sb.append("4. suggestions[]：具体改进建议（3-5条），每条必须可操作，包含具体怎么做\n");
+        if (position != null && !position.isEmpty()) {
+            sb.append("5. positionMatch：与「").append(position).append("」岗位的匹配度评分(0-100)和匹配分析(").append(position).append("岗位需要的但简历缺失的关键能力)\n\n");
+        }
+        sb.append("\n返回JSON：\n");
+        sb.append("{\n");
+        sb.append("  \"overallScore\": 72,\n");
+        sb.append("  \"highlights\": [\"亮点1\", \"亮点2\"],\n");
+        sb.append("  \"weaknesses\": [\"不足1\", \"不足2\"],\n");
+        sb.append("  \"suggestions\": [\"建议1：具体怎么写...\", \"建议2：...\"],\n");
+        if (position != null && !position.isEmpty()) {
+            sb.append("  \"positionMatch\": {\"score\": 65, \"analysis\": \"你的简历与").append(position).append("岗位的匹配度...\", \"missingSkills\": [\"缺失技能1\"]}\n");
+        }
+        sb.append("}");
+
+        return sb.toString();
+    }
 }
