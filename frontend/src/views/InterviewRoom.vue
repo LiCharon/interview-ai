@@ -52,7 +52,7 @@
         </div>
       </div>
 
-      <!-- 已答：AI反馈 -->
+      <!-- 已答：AI反馈 + 追问 -->
       <div class="feedback-area card" v-else>
         <h4>
           AI 评分与反馈
@@ -92,9 +92,36 @@
         </el-collapse>
 
         <!-- AI追问 -->
-        <el-alert v-if="currentQuestion.followUpQuestion"
-                  :title="currentQuestion.followUpQuestion" type="warning"
-                  :closable="false" show-icon style="margin-top:12px" />
+        <div v-if="currentQuestion.followUpQuestion && !followUpResults[currentQuestion.questionId]" class="follow-up-section">
+          <el-alert :title="'💬 追问：' + currentQuestion.followUpQuestion" type="warning"
+                    :closable="false" show-icon style="margin-top:12px" />
+          <el-input v-model="followUpAnswer" type="textarea" :rows="4"
+                    placeholder="回答追问..."
+                    :disabled="submittingFollowUp" style="margin-top:12px" />
+          <div class="answer-actions">
+            <el-button type="warning" size="small" :loading="submittingFollowUp"
+                       :disabled="!followUpAnswer.trim()" @click="handleFollowUpSubmit">
+              {{ submittingFollowUp ? 'AI 评分中...' : '提交追问回答' }}
+            </el-button>
+            <el-button size="small" text @click="handleSkipFollowUp">跳过追问</el-button>
+          </div>
+        </div>
+
+        <!-- 追问结果 -->
+        <div v-if="followUpResults[currentQuestion.questionId]" class="follow-up-result">
+          <el-divider />
+          <h4>追问评分
+            <span :class="scoreClass(followUpResults[currentQuestion.questionId].totalScore)">
+              {{ followUpResults[currentQuestion.questionId].totalScore }} 分
+            </span>
+          </h4>
+          <div class="ai-content">{{ followUpResults[currentQuestion.questionId].feedback }}</div>
+          <el-collapse v-if="followUpResults[currentQuestion.questionId].supplement" style="margin-top:8px">
+            <el-collapse-item title="📚 补充知识点">
+              <div class="ai-content">{{ followUpResults[currentQuestion.questionId].supplement }}</div>
+            </el-collapse-item>
+          </el-collapse>
+        </div>
       </div>
 
       <!-- 导航 -->
@@ -137,7 +164,7 @@
 import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getInterviewDetail, submitAnswer, finishInterview, finishInterviewStream } from '../api/interview'
+import { getInterviewDetail, submitAnswer, submitFollowUp, finishInterviewStream } from '../api/interview'
 import { marked } from 'marked'
 
 const route = useRoute()
@@ -155,6 +182,10 @@ const finishing = ref(false)
 const generatingReport = ref(false)
 const streamingReportText = ref('')
 const streamingDone = ref(false)
+// 追问状态
+const followUpAnswer = ref('')
+const submittingFollowUp = ref(false)
+const followUpResults = ref({})
 
 const currentQuestion = computed(() => questions.value[currentIndex.value] || null)
 
@@ -214,6 +245,33 @@ async function handleSubmit() {
   }
 }
 
+async function handleFollowUpSubmit() {
+  submittingFollowUp.value = true
+  try {
+    const q = currentQuestion.value
+    const res = await submitFollowUp(recordId, q.questionId, followUpAnswer.value)
+    followUpResults.value[q.questionId] = {
+      totalScore: res.data.totalScore,
+      feedback: res.data.feedback,
+      supplement: res.data.supplement
+    }
+    followUpAnswer.value = ''
+    ElMessage.success(`追问得分: ${res.data.totalScore}`)
+  } catch {
+    // 错误由拦截器处理
+  } finally {
+    submittingFollowUp.value = false
+  }
+}
+
+function handleSkipFollowUp() {
+  const q = currentQuestion.value
+  // 标记为已跳过（不显示追问输入框了）
+  followUpResults.value[q.questionId] = { totalScore: null, feedback: '已跳过追问', supplement: null }
+  followUpAnswer.value = ''
+  ElMessage.info('已跳过追问')
+}
+
 const renderedStreamingReport = computed(() => {
   if (!streamingReportText.value) return ''
   return marked.parse(streamingReportText.value)
@@ -264,7 +322,6 @@ async function handleFinish() {
       generatingReport.value = false
       streamingDone.value = false
       ElMessage.error(data.message || '报告生成失败，请点击按钮重试')
-      // 恢复按钮可用
       finishing.value = false
     }
   )
@@ -349,6 +406,20 @@ function barColor(percent) {
   margin-top: var(--space-md);
   display: flex;
   justify-content: flex-end;
+  gap: var(--space-sm);
+}
+
+.follow-up-section {
+  margin-top: var(--space-md);
+  padding: var(--space-md);
+  background: var(--color-bg);
+  border-radius: 8px;
+  border: 1px dashed var(--color-warning);
+}
+
+.follow-up-result h4 {
+  font-size: var(--text-base);
+  margin-bottom: var(--space-sm);
 }
 
 .score-bars { margin: var(--space-md) 0; }

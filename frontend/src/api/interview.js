@@ -35,6 +35,26 @@ export function generateJd(company, position, jobType = 'DAILY_INTERN') {
   return request.get('/interview/jd-search', { params: { company, position, jobType } })
 }
 
+/** 提交追问回答 */
+export function submitFollowUp(recordId, questionId, answer) {
+  return request.post(`/interview/${recordId}/questions/${questionId}/follow-up`, { answer })
+}
+
+/** 获取薄弱知识点分析 */
+export function getWeakTopics(recordId) {
+  return request.get(`/interview/${recordId}/weak-topics`)
+}
+
+/** 薄弱点匹配知识库 */
+export function matchKnowledgeNotes(recordId) {
+  return request.get(`/interview/${recordId}/match-knowledge`)
+}
+
+/** 保存AI反馈到知识库 */
+export function saveFeedbackToKnowledge(recordId, questionId) {
+  return request.post(`/interview/${recordId}/questions/${questionId}/save-to-knowledge`)
+}
+
 /** 上传简历文件 */
 export function uploadResume(file) {
   const formData = new FormData()
