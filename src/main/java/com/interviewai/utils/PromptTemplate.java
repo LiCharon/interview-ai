@@ -75,7 +75,7 @@ public class PromptTemplate {
                 "你需要从正确性、深度、表达三个维度进行评分，并给出具体、有建设性的反馈。" +
                 "无论任何岗位类型，你都能准确把握该岗位的核心能力要求并据此评判。" +
                 "你的反馈应该指出优点和不足，并提供补充知识点帮助候选人提升。" +
-                "如果候选人的回答有明确的可追问点，请生成一个高质量的追问。" +
+                "重要：你必须为每道回答都生成一个追问，考察候选人理解的深度。即使回答很好，也要追问更深层原理或实际应用的边界情况。追问应简洁有力、直击要点。永远不要让followUpQuestion为空。追问的目的是帮助候选人进一步思考，不是刁难。" +
                 "请严格按照要求的JSON格式返回，不要添加任何额外的解释文字。";
     }
 
@@ -96,7 +96,7 @@ public class PromptTemplate {
         sb.append("3. expression(0-30分)：逻辑是否清晰、表达是否流畅、能否让面试官理解\n");
         sb.append("4. feedback：具体评价（优点+不足），不少于50字\n");
         sb.append("5. supplement：补充候选人未提到的关键知识点\n");
-        sb.append("6. followUpQuestion：如果回答中有值得深挖的点，生成追问；否则返回null\n\n");
+        sb.append("6. followUpQuestion：必须生成一个追问（即使回答很好也要深挖原理或实际应用），绝对不能为空或null\n\n");
 
         sb.append("请严格按照以下JSON格式返回：\n");
         sb.append("{\n");
@@ -106,7 +106,7 @@ public class PromptTemplate {
         sb.append("  \"expression\": 25,\n");
         sb.append("  \"feedback\": \"你的回答中...\",\n");
         sb.append("  \"supplement\": \"你未提到的关键点有...\",\n");
-        sb.append("  \"followUpQuestion\": \"追问内容或null\"\n");
+        sb.append("  \"followUpQuestion\": \"你提到使用了布隆过滤器，请具体说说误判率是怎么计算的？在项目中实际参数是多少？\"\n");
         sb.append("}");
 
         return sb.toString();
@@ -293,6 +293,8 @@ public class PromptTemplate {
                 "1. 是否真正理解追问的意图\n" +
                 "2. 是否比原回答更深入/更具体\n" +
                 "3. 是否能结合具体案例或底层原理\n" +
+                "重要：即使回答简短或不完美，也应根据实际理解程度给分（10-90分），不要轻易给0分。" +
+                "只有完全答非所问或空白回答才给0分。" +
                 "评分0-100分，feedback至少50字，supplement补充候选人未提到的关键点。" +
                 "请严格按照JSON格式返回，不要添加任何额外文字。";
     }
@@ -304,14 +306,19 @@ public class PromptTemplate {
                                                        String userAnswer) {
         StringBuilder sb = new StringBuilder();
         sb.append("请对候选人的追问回答进行评分。\n\n");
-        sb.append("【原题】\n").append(originalQuestion).append("\n\n");
-        sb.append("【追问】\n").append(followUpQuestion).append("\n\n");
-        sb.append("【期望得分点】\n").append(expectedPoints).append("\n\n");
-        sb.append("【候选人回答】\n").append(userAnswer).append("\n\n");
+        sb.append("【原题（背景信息）】\n").append(originalQuestion).append("\n\n");
+        sb.append("【追问内容（本次评分对象）】\n").append(followUpQuestion).append("\n\n");
+        sb.append("【原题得分点（仅供参考，追问可能考察不同维度）】\n").append(expectedPoints).append("\n\n");
+        sb.append("【候选人追问回答】\n").append(userAnswer).append("\n\n");
+        sb.append("评分标准：\n");
+        sb.append("- 理解追问意图：是否真正听懂追问在问什么（40分）\n");
+        sb.append("- 回答深度：是否比原回答更深、更具体（30分）\n");
+        sb.append("- 表达清晰度：逻辑是否清楚、有无具体例证（30分）\n");
+        sb.append("只要回答和追问相关，就应根据实际质量给分，不要因为简短就給0分。\n\n");
         sb.append("请返回JSON：\n");
         sb.append("{\n");
-        sb.append("  \"totalScore\": 80,\n");
-        sb.append("  \"feedback\": \"你的回答中...\",\n");
+        sb.append("  \"totalScore\": 75,\n");
+        sb.append("  \"feedback\": \"你对追问的理解是准确的...\",\n");
         sb.append("  \"supplement\": \"补充知识点...\"\n");
         sb.append("}");
         return sb.toString();
