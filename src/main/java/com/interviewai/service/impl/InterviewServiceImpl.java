@@ -10,14 +10,20 @@ import com.interviewai.common.PageResult;
 import com.interviewai.common.ResultCode;
 import com.interviewai.dto.request.InterviewStartRequest;
 import com.interviewai.dto.response.AnswerResultResponse;
+import com.interviewai.dto.response.FollowUpResultResponse;
 import com.interviewai.dto.response.InterviewStartResponse;
+import com.interviewai.dto.response.WeakTopicResponse;
 import com.interviewai.entity.InterviewQuestion;
 import com.interviewai.entity.InterviewRecord;
+import com.interviewai.entity.KnowledgeEntry;
 import com.interviewai.mapper.InterviewQuestionMapper;
 import com.interviewai.mapper.InterviewRecordMapper;
+import com.interviewai.mapper.KnowledgeEntryMapper;
 import com.interviewai.service.AiService;
+import com.interviewai.service.HybridSearchService;
 import com.interviewai.service.InterviewService;
 import com.interviewai.vo.InterviewDetailVO;
+import com.interviewai.vo.KnowledgeVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,7 +32,9 @@ import javax.annotation.Resource;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -47,6 +55,12 @@ public class InterviewServiceImpl implements InterviewService {
 
     @Resource
     private AiService aiService;
+
+    @Resource
+    private KnowledgeEntryMapper knowledgeEntryMapper;
+
+    @Resource
+    private HybridSearchService hybridSearchService;
 
     // ==================== 1. 开始面试 ====================
 
@@ -377,6 +391,182 @@ public class InterviewServiceImpl implements InterviewService {
         log.info("面试记录已删除: recordId={}", recordId);
     }
 
+    // ==================== 7. 追问回答 ====================
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public FollowUpResultResponse submitFollowUp(Long userId, Long recordId,
+                                                  Long questionId, String answer) {
+        // Step 1: 校验
+        InterviewRecord record = getRecordWithCheck(recordId, userId);
+        if ("COMPLETED".equals(record.getStatus())) {
+            throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
+        }
+
+        InterviewQuestion question = getQuestionWithCheck(questionId, recordId);
+        if (question.getFollowUpQuestion() == null
+                || "null".equals(question.getFollowUpQuestion())) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "该题无追问");
+        }
+        if (question.getFollowUpAnswer() != null) {
+            throw new BusinessException(ResultCode.QUESTION_ALREADY_ANSWERED);
+        }
+
+        // Step 2: AI 评分
+        JSONObject scoreResult = aiService.scoreFollowUp(
+                question.getQuestion(),
+                question.getFollowUpQuestion(),
+                question.getExpectedPoints(),
+                answer);
+
+        // Step 3: 更新题目
+        BigDecimal totalScore = new BigDecimal(scoreResult.getInt("totalScore"));
+        question.setFollowUpAnswer(answer);
+        question.setFollowUpScore(totalScore);
+        question.setFollowUpFeedback(scoreResult.getStr("feedback"));
+        question.setFollowUpAnsweredAt(LocalDateTime.now());
+        questionMapper.updateById(question);
+
+        log.info("追问评分完成: questionId={}, followUpScore={}", questionId, totalScore);
+
+        return FollowUpResultResponse.builder()
+                .totalScore(totalScore)
+                .feedback(scoreResult.getStr("feedback"))
+                .supplement(scoreResult.getStr("supplement"))
+                .build();
+    }
+
+    // ==================== 8. 薄弱点分析 ====================
+
+    @Override
+    public List<WeakTopicResponse> getWeakTopics(Long userId, Long recordId) {
+        InterviewRecord record = getRecordWithCheck(recordId, userId);
+
+        // 如果已缓存，直接返回
+        if (record.getWeakTopicsJson() != null && !record.getWeakTopicsJson().isEmpty()) {
+            return parseWeakTopics(record.getWeakTopicsJson());
+        }
+
+        // 查询所有题目
+        List<InterviewQuestion> questions = questionMapper.selectList(
+                new LambdaQueryWrapper<InterviewQuestion>()
+                        .eq(InterviewQuestion::getRecordId, recordId)
+                        .orderByAsc(InterviewQuestion::getQuestionOrder));
+
+        // 汇总 Q&A
+        JSONArray questionsJson = buildQuestionsJson(questions);
+
+        // AI 分析
+        JSONArray weakTopicsJson = aiService.analyzeWeakTopics(questionsJson.toString());
+
+        // 缓存到记录
+        record.setWeakTopicsJson(weakTopicsJson.toString());
+        recordMapper.updateById(record);
+
+        return parseWeakTopics(weakTopicsJson);
+    }
+
+    // ==================== 9. 薄弱点匹配知识库 ====================
+
+    @Override
+    public Map<String, Object> matchKnowledgeNotes(Long userId, Long recordId) {
+        // Step 1: 获取薄弱点
+        List<WeakTopicResponse> weakTopics = getWeakTopics(userId, recordId);
+
+        // Step 2: 对每个薄弱点在知识库中搜索
+        for (WeakTopicResponse wt : weakTopics) {
+            List<KnowledgeVO> matched = hybridSearchService.hybridSearch(
+                    wt.getTopic(), userId, 3);
+            wt.setMatchedNotes(matched);
+            wt.setMatchedNoteCount(matched.size());
+        }
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("recordId", recordId);
+        result.put("weakTopics", weakTopics);
+        result.put("totalWeakTopics", weakTopics.size());
+        result.put("hasMatchedNotes",
+                weakTopics.stream().anyMatch(w -> w.getMatchedNoteCount() > 0));
+
+        log.info("薄弱点知识库匹配完成: recordId={}, weakTopics={}, matched={}",
+                recordId, weakTopics.size(),
+                weakTopics.stream().filter(w -> w.getMatchedNoteCount() > 0).count());
+
+        return result;
+    }
+
+    // ==================== 10. 保存反馈到知识库 ====================
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public KnowledgeVO saveFeedbackToKnowledge(Long userId, Long recordId, Long questionId) {
+        InterviewRecord record = getRecordWithCheck(recordId, userId);
+        InterviewQuestion question = getQuestionWithCheck(questionId, recordId);
+
+        if (question.getFeedback() == null && question.getSupplement() == null) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "该题暂无 AI 反馈可保存");
+        }
+
+        // 构建笔记内容
+        StringBuilder content = new StringBuilder();
+        content.append("# ").append(record.getPosition()).append(" 面试题\n\n");
+        content.append("## 原题\n\n").append(question.getQuestion()).append("\n\n");
+
+        if (question.getUserAnswer() != null) {
+            content.append("## 你的回答\n\n").append(question.getUserAnswer()).append("\n\n");
+        }
+
+        if (question.getFeedback() != null) {
+            content.append("## AI 点评\n\n").append(question.getFeedback()).append("\n\n");
+        }
+
+        if (question.getSupplement() != null) {
+            content.append("## 补充知识点\n\n").append(question.getSupplement()).append("\n\n");
+        }
+
+        if (question.getFollowUpQuestion() != null
+                && !"null".equals(question.getFollowUpQuestion())) {
+            content.append("## 追问\n\n").append(question.getFollowUpQuestion()).append("\n\n");
+            if (question.getFollowUpFeedback() != null) {
+                content.append("## 追问点评\n\n").append(question.getFollowUpFeedback()).append("\n\n");
+            }
+        }
+
+        // 生成标题
+        String title = record.getPosition() + " 面试 — "
+                + (question.getQuestion().length() > 30
+                        ? question.getQuestion().substring(0, 30) + "..."
+                        : question.getQuestion());
+
+        KnowledgeEntry entry = new KnowledgeEntry();
+        entry.setUserId(userId);
+        entry.setTitle(title);
+        entry.setContent(content.toString());
+        entry.setCategory("INTERVIEW_NOTE");
+        entry.setTags("面试反馈,AI点评," + record.getPosition());
+        entry.setIsPublic(0);
+        entry.setViewCount(0);
+
+        knowledgeEntryMapper.insert(entry);
+        log.info("面试反馈已保存到知识库: entryId={}, recordId={}, questionId={}",
+                entry.getId(), recordId, questionId);
+
+        KnowledgeVO vo = new KnowledgeVO();
+        vo.setId(entry.getId());
+        vo.setUserId(entry.getUserId());
+        vo.setTitle(entry.getTitle());
+        vo.setContent(entry.getContent());
+        vo.setCategory(entry.getCategory());
+        vo.setCategoryName(KnowledgeVO.categoryToName(entry.getCategory()));
+        vo.setTags(entry.getTags());
+        vo.setIsPublic(entry.getIsPublic());
+        vo.setViewCount(entry.getViewCount());
+        vo.setCreatedAt(entry.getCreatedAt());
+        vo.setUpdatedAt(entry.getUpdatedAt());
+
+        return vo;
+    }
+
     // ==================== 私有工具方法 ====================
 
     /**
@@ -405,5 +595,53 @@ public class InterviewServiceImpl implements InterviewService {
             throw new BusinessException(ResultCode.QUESTION_NOT_FOUND);
         }
         return question;
+    }
+
+    /**
+     * 构建 Q&A JSON 数组（用于 AI 分析薄弱点）
+     */
+    private JSONArray buildQuestionsJson(List<InterviewQuestion> questions) {
+        JSONArray arr = new JSONArray();
+        for (InterviewQuestion q : questions) {
+            JSONObject item = new JSONObject();
+            item.set("question", q.getQuestion());
+            item.set("type", q.getQuestionType());
+            item.set("answer", q.getUserAnswer() != null ? q.getUserAnswer() : "未作答");
+            item.set("score", q.getScore());
+            item.set("feedback", q.getFeedback());
+            arr.add(item);
+        }
+        return arr;
+    }
+
+    /**
+     * 解析薄弱点 JSON 数组 → List<WeakTopicResponse>
+     */
+    private List<WeakTopicResponse> parseWeakTopics(JSONArray jsonArray) {
+        List<WeakTopicResponse> result = new ArrayList<>();
+        for (int i = 0; i < jsonArray.size(); i++) {
+            JSONObject obj = jsonArray.getJSONObject(i);
+            result.add(WeakTopicResponse.builder()
+                    .topic(obj.getStr("topic"))
+                    .weaknessLevel(obj.getStr("weaknessLevel"))
+                    .suggestion(obj.getStr("suggestion"))
+                    .matchedNoteCount(0)
+                    .matchedNotes(new ArrayList<>())
+                    .build());
+        }
+        return result;
+    }
+
+    /**
+     * 解析薄弱点缓存 JSON 字符串 → List<WeakTopicResponse>
+     */
+    private List<WeakTopicResponse> parseWeakTopics(String json) {
+        try {
+            JSONArray arr = JSONUtil.parseArray(json);
+            return parseWeakTopics(arr);
+        } catch (Exception e) {
+            log.error("解析薄弱点缓存失败: {}", json, e);
+            return new ArrayList<>();
+        }
     }
 }

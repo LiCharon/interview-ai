@@ -278,6 +278,74 @@ public class AiService {
         return deepSeekClient.chat(systemPrompt, userPrompt, 0.5);
     }
 
+    // ==================== 追问评分 ====================
+
+    /**
+     * AI 对追问回答进行评分
+     *
+     * @param originalQuestion  原题内容
+     * @param followUpQuestion  追问内容
+     * @param expectedPoints    期望得分点（JSON字符串）
+     * @param userAnswer        用户追问回答
+     * @return JSONObject — {totalScore, feedback, supplement}
+     */
+    public JSONObject scoreFollowUp(String originalQuestion, String followUpQuestion,
+                                     String expectedPoints, String userAnswer) {
+        String systemPrompt = PromptTemplate.buildFollowUpScoreSystemPrompt();
+        String userPrompt = PromptTemplate.buildFollowUpScoreUserPrompt(
+                originalQuestion, followUpQuestion, expectedPoints, userAnswer);
+
+        String aiResponse = deepSeekClient.chat(systemPrompt, userPrompt, 0.3);
+        String jsonStr = DeepSeekClient.cleanJson(aiResponse);
+
+        JSONObject result;
+        try {
+            result = JSONUtil.parseObj(jsonStr);
+        } catch (Exception e) {
+            log.error("AI 追问评分返回格式异常: {}", jsonStr);
+            throw new BusinessException(ResultCode.AI_RESPONSE_FORMAT_ERROR,
+                    "AI 追问评分返回格式异常，请稍后重试");
+        }
+
+        Integer totalScore = result.getInt("totalScore");
+        if (totalScore == null || totalScore < 0 || totalScore > 100) {
+            log.error("AI 追问评分超出有效范围: totalScore={}", totalScore);
+            throw new BusinessException(ResultCode.AI_RESPONSE_FORMAT_ERROR,
+                    "AI 追问评分结果异常，请稍后重试");
+        }
+
+        return result;
+    }
+
+    // ==================== 薄弱点分析 ====================
+
+    /**
+     * AI 分析面试中的薄弱知识点
+     *
+     * @param questionsJson 题目与回答详情（JSON字符串）
+     * @return JSONArray — [{topic, weaknessLevel, suggestion}]
+     */
+    public JSONArray analyzeWeakTopics(String questionsJson) {
+        String systemPrompt = PromptTemplate.buildWeakTopicsSystemPrompt();
+        String userPrompt = PromptTemplate.buildWeakTopicsUserPrompt(questionsJson);
+
+        String aiResponse = deepSeekClient.chat(systemPrompt, userPrompt, 0.3);
+        String jsonStr = DeepSeekClient.cleanJson(aiResponse);
+
+        try {
+            JSONArray topics = JSONUtil.parseArray(jsonStr);
+            if (topics == null || topics.isEmpty()) {
+                log.warn("AI 薄弱点分析返回空");
+                return new JSONArray();
+            }
+            log.info("AI 薄弱点分析完成: {} 个薄弱点", topics.size());
+            return topics;
+        } catch (Exception e) {
+            log.error("AI 薄弱点分析返回格式异常: {}", jsonStr);
+            return new JSONArray();
+        }
+    }
+
     /**
      * 关联知识发现
      *

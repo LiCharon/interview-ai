@@ -48,6 +48,18 @@ public class InterviewQuestion {
     /** AI追问 */
     private String followUpQuestion;
 
+    /** 追问回答 */
+    private String followUpAnswer;
+
+    /** 追问得分 */
+    private BigDecimal followUpScore;
+
+    /** 追问AI反馈 */
+    private String followUpFeedback;
+
+    /** 追问回答时间 */
+    private LocalDateTime followUpAnsweredAt;
+
     /** 题号 */
     private Integer questionOrder;
 

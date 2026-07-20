@@ -5,10 +5,13 @@ import com.interviewai.common.Result;
 import com.interviewai.dto.request.AnswerSubmitRequest;
 import com.interviewai.dto.request.InterviewStartRequest;
 import com.interviewai.dto.response.AnswerResultResponse;
+import com.interviewai.dto.response.FollowUpResultResponse;
 import com.interviewai.dto.response.InterviewStartResponse;
+import com.interviewai.dto.response.WeakTopicResponse;
 import com.interviewai.service.AiService;
 import com.interviewai.service.InterviewService;
 import com.interviewai.vo.InterviewDetailVO;
+import com.interviewai.vo.KnowledgeVO;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -21,6 +24,7 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import javax.validation.constraints.Max;
 import javax.validation.constraints.Min;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
@@ -185,7 +189,59 @@ public class InterviewController {
         return Result.success("删除成功", null);
     }
 
-    // ========== 7. AI 生成模拟 JD（增强功能） ==========
+    // ========== 7. 追问回答 ==========
+
+    @PostMapping("/{recordId}/questions/{questionId}/follow-up")
+    @Operation(summary = "提交追问回答", description = "提交 AI 追问的回答，AI 评分并给出反馈")
+    @RateLimit(key = "answer_submit", count = 30, time = 1, message = "答题频率过高，请稍后再试")
+    public Result<FollowUpResultResponse> submitFollowUp(
+            HttpServletRequest request,
+            @Parameter(description = "面试记录ID") @PathVariable Long recordId,
+            @Parameter(description = "题目ID") @PathVariable Long questionId,
+            @Validated @RequestBody AnswerSubmitRequest req) {
+        Long userId = (Long) request.getAttribute("userId");
+        FollowUpResultResponse response = interviewService.submitFollowUp(
+                userId, recordId, questionId, req.getAnswer());
+        return Result.success(response);
+    }
+
+    // ========== 8. 薄弱知识点分析 ==========
+
+    @GetMapping("/{recordId}/weak-topics")
+    @Operation(summary = "薄弱知识点分析", description = "AI 基于全部作答识别候选人的薄弱知识领域")
+    public Result<List<WeakTopicResponse>> getWeakTopics(
+            HttpServletRequest request,
+            @Parameter(description = "面试记录ID") @PathVariable Long recordId) {
+        Long userId = (Long) request.getAttribute("userId");
+        return Result.success(interviewService.getWeakTopics(userId, recordId));
+    }
+
+    // ========== 9. 薄弱点匹配知识库 ==========
+
+    @GetMapping("/{recordId}/match-knowledge")
+    @Operation(summary = "薄弱点匹配知识库", description = "将面试薄弱点与用户知识库进行匹配，推荐相关笔记供复习")
+    public Result<Object> matchKnowledgeNotes(
+            HttpServletRequest request,
+            @Parameter(description = "面试记录ID") @PathVariable Long recordId) {
+        Long userId = (Long) request.getAttribute("userId");
+        return Result.success(interviewService.matchKnowledgeNotes(userId, recordId));
+    }
+
+    // ========== 10. 保存反馈到知识库 ==========
+
+    @PostMapping("/{recordId}/questions/{questionId}/save-to-knowledge")
+    @Operation(summary = "保存反馈到知识库", description = "将 AI 对某道题的反馈和补充知识点保存为知识库笔记")
+    @RateLimit(key = "knowledge_save", count = 20, time = 1, message = "保存频率过高，请稍后再试")
+    public Result<KnowledgeVO> saveFeedbackToKnowledge(
+            HttpServletRequest request,
+            @Parameter(description = "面试记录ID") @PathVariable Long recordId,
+            @Parameter(description = "题目ID") @PathVariable Long questionId) {
+        Long userId = (Long) request.getAttribute("userId");
+        KnowledgeVO vo = interviewService.saveFeedbackToKnowledge(userId, recordId, questionId);
+        return Result.success("已保存到知识库", vo);
+    }
+
+    // ========== 11. AI 生成模拟 JD（增强功能） ==========
 
     @GetMapping("/jd-search")
     @Operation(summary = "AI 生成模拟JD", description = "输入公司+岗位，AI 根据公开知识生成一份模拟岗位JD")

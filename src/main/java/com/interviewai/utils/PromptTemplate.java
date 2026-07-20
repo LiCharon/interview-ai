@@ -284,6 +284,66 @@ public class PromptTemplate {
                 "6. 第一轮先让候选人自我介绍，然后出第一题";
     }
 
+    // ==================== 追问评分 Prompt ====================
+
+    /** 追问评分 — 系统提示词 */
+    public static String buildFollowUpScoreSystemPrompt() {
+        return "你是一名严格但公正的面试官。你的任务是对候选人的追问回答进行评分。" +
+                "追问是对原题中候选人的薄弱点或闪光点进行深入挖掘，因此评分应侧重：\n" +
+                "1. 是否真正理解追问的意图\n" +
+                "2. 是否比原回答更深入/更具体\n" +
+                "3. 是否能结合具体案例或底层原理\n" +
+                "评分0-100分，feedback至少50字，supplement补充候选人未提到的关键点。" +
+                "请严格按照JSON格式返回，不要添加任何额外文字。";
+    }
+
+    /** 追问评分 — 用户提示词 */
+    public static String buildFollowUpScoreUserPrompt(String originalQuestion,
+                                                       String followUpQuestion,
+                                                       String expectedPoints,
+                                                       String userAnswer) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("请对候选人的追问回答进行评分。\n\n");
+        sb.append("【原题】\n").append(originalQuestion).append("\n\n");
+        sb.append("【追问】\n").append(followUpQuestion).append("\n\n");
+        sb.append("【期望得分点】\n").append(expectedPoints).append("\n\n");
+        sb.append("【候选人回答】\n").append(userAnswer).append("\n\n");
+        sb.append("请返回JSON：\n");
+        sb.append("{\n");
+        sb.append("  \"totalScore\": 80,\n");
+        sb.append("  \"feedback\": \"你的回答中...\",\n");
+        sb.append("  \"supplement\": \"补充知识点...\"\n");
+        sb.append("}");
+        return sb.toString();
+    }
+
+    // ==================== 薄弱点分析 Prompt ====================
+
+    /** 薄弱点分析 — 系统提示词 */
+    public static String buildWeakTopicsSystemPrompt() {
+        return "你是一名资深的面试评估专家。你的任务是分析候选人在面试中的所有回答，" +
+                "识别出候选人的薄弱知识点，并给出具体的学习建议。\n" +
+                "要求：\n" +
+                "1. 每个薄弱点需要有明确的名称（技术术语或能力名称）\n" +
+                "2. 标注薄弱程度（HIGH=严重欠缺 / MEDIUM=理解不深 / LOW=略有不足）\n" +
+                "3. 给出具体、可操作的学习建议（1-2句话）\n" +
+                "4. 按薄弱程度从高到低排序，最多返回5个\n" +
+                "5. 如果整体表现优秀（均分>85），可以少于3个\n" +
+                "请严格按照JSON数组格式返回，不要添加任何额外文字。";
+    }
+
+    /** 薄弱点分析 — 用户提示词 */
+    public static String buildWeakTopicsUserPrompt(String questionsJson) {
+        return "请分析以下面试回答数据，识别候选人的薄弱知识点：\n\n" +
+                questionsJson + "\n\n" +
+                "返回JSON数组：\n" +
+                "[{\n" +
+                "  \"topic\": \"薄弱知识点名称\",\n" +
+                "  \"weaknessLevel\": \"HIGH\",\n" +
+                "  \"suggestion\": \"具体的学习建议\"\n" +
+                "}]";
+    }
+
     /** 关联知识发现 — 用户提示词 */
     public static String buildRelatedKnowledgeUserPrompt(String title, String content, String candidatesJson) {
         return "当前笔记标题：「" + title + "」\n\n" +

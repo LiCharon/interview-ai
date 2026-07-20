@@ -57,6 +57,9 @@ public class InterviewRecord {
     /** 面试报告 (Markdown) */
     private String report;
 
+    /** 薄弱知识点分析结果 (JSON) */
+    private String weakTopicsJson;
+
     /** 开始时间 */
     private LocalDateTime startedAt;
 
