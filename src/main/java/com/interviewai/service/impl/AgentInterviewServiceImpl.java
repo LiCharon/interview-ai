@@ -1,6 +1,5 @@
 package com.interviewai.service.impl;
 
-import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -16,8 +15,6 @@ import com.interviewai.mapper.InterviewRecordMapper;
 import com.interviewai.service.AgentInterviewService;
 import com.interviewai.service.AiService;
 import com.interviewai.utils.DeepSeekClient;
-import com.interviewai.utils.DeepSeekClient.ToolCall;
-import com.interviewai.utils.DeepSeekClient.ToolCallResponse;
 import com.interviewai.utils.PromptTemplate;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -33,17 +30,26 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Agent 模式面试实现 — AI 通过 Function Calling 自主控制面试流程
+ * Agent 模式面试实现 — Subagent 协同架构
  *
- * 核心流程：
- * 1. start: 创建记录 → 发送 system prompt → AI 调 ask_question → 存题 → 返回
- * 2. chat:  加载历史 → 追加用户消息 → 循环调用 AI → 执行 tool_calls → 保存 → 返回
+ * <pre>
+ * 三个独立 Agent，各调一次 chat()，差异化 temperature：
+ *   Orchestrator (0.5) → 流程调度，决定下一步动作
+ *   Interviewer  (0.7) → 出题 + 追问，需要多样性
+ *   Evaluator    (0.2) → 评分，需要一致性和稳定性
+ *
+ * 对比 Function Calling：
+ *   FC = 1 次 chatWithTools()，AI 自主选 tool，所有角色共用 temperature
+ *   Subagent = 多次 chat()，Java 代码控制调度，每个角色独立 temperature
+ * </pre>
  */
 @Slf4j
 @Service
 public class AgentInterviewServiceImpl implements AgentInterviewService {
 
-    private static final int MAX_LOOP = 10;
+    private static final int MAX_FOLLOW_UP_DEPTH = 2;
+    private static final int MIN_QUESTIONS_BEFORE_FINISH = 3;
+    private static final int MAX_TOTAL_ROUNDS = 8;
 
     @Resource
     private InterviewRecordMapper recordMapper;
@@ -56,6 +62,8 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
 
     @Resource
     private AiService aiService;
+
+    // ==================== 公开方法 ====================
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -71,455 +79,461 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
                 ? String.join(",", request.getFocusAreas()) : null);
         record.setJdContent(request.getJdContent());
         record.setResumeContent(request.getResumeContent());
-        record.setQuestionCount(0); // Agent 模式不预设题目数
+        record.setQuestionCount(0);
         record.setMode("AGENT");
         record.setStatus("IN_PROGRESS");
         record.setStartedAt(LocalDateTime.now());
-
         recordMapper.insert(record);
-        log.info("Agent 面试创建: recordId={}", record.getId());
+        log.info("Subagent 面试创建: recordId={}", record.getId());
 
-        // 2. 构建 messages 和 tools
-        String systemPrompt = PromptTemplate.buildAgentSystemPrompt(
-                request.getPosition(), request.getCompany(),
-                request.getDifficulty(), request.getResumeContent());
-        List<Map<String, Object>> messages = new ArrayList<>();
-        messages.add(Map.of("role", "system", "content", systemPrompt));
+        // 2. Orchestrator 决策 → 必然是 ASK_QUESTION
+        JSONObject decision = runOrchestrator(0, 0, null, "START");
+        log.info("Orchestrator 决策: action={}, reason={}",
+                decision.getStr("action"), decision.getStr("reason"));
 
-        List<Map<String, Object>> tools = PromptTemplate.buildAgentTools();
+        // 3. Interviewer 出第一题
+        List<Map<String, Object>> chatHistory = new ArrayList<>();
+        JSONObject questionResult = runInterviewer(record, "SAME", "", null, null, null, 0);
+        InterviewQuestion q = saveQuestion(record.getId(), questionResult,
+                record.getQuestionCount() + 1);
 
-        // 3. 首次调用 AI — 让它出第一题
-        ToolCallResponse resp = deepSeekClient.chatWithTools(messages, tools, 0.7);
-
-        // 4. 解析 tool_calls
-        List<ChatMessageVO> responseMessages = new ArrayList<>();
-        ChatMessageVO contentMsg = buildContentMsg(resp.getContent());
-        if (contentMsg != null) {
-            responseMessages.add(contentMsg);
-        }
-
-        if (resp.hasToolCalls()) {
-            for (ToolCall tc : resp.getToolCalls()) {
-                appendAssistantMessage(messages, resp.getContent(), resp.getToolCalls());
-                ChatMessageVO toolMsg = executeTool(tc, record.getId(), messages);
-                if (toolMsg != null) {
-                    responseMessages.add(toolMsg);
-                }
-            }
-        }
-
-        // 5. 保存对话历史
-        record.setConversationHistory(JSONUtil.toJsonStr(messages));
+        // 4. 构建对话历史 + 响应
+        record.setQuestionCount(record.getQuestionCount() + 1);
         recordMapper.updateById(record);
 
-        return new AgentChatResponse(record.getId(), responseMessages, record.getStatus(), null);
+        String assistantContent = buildQuestionDisplay(q);
+        saveChatMessage(chatHistory, "assistant", assistantContent);
+        record.setConversationHistory(JSONUtil.toJsonStr(chatHistory));
+        recordMapper.updateById(record);
+
+        List<ChatMessageVO> messages = new ArrayList<>();
+        messages.add(buildQuestionVO(q));
+
+        return new AgentChatResponse(record.getId(), messages, record.getStatus(), null);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public AgentChatResponse agentChat(Long userId, Long recordId, String userMessage) {
-        // 1. 校验面试记录
+        // 1. 校验
         InterviewRecord record = recordMapper.selectById(recordId);
-        if (record == null) {
-            throw new BusinessException(ResultCode.INTERVIEW_NOT_FOUND);
-        }
-        if (!record.getUserId().equals(userId)) {
+        if (record == null) throw new BusinessException(ResultCode.INTERVIEW_NOT_FOUND);
+        if (!record.getUserId().equals(userId))
             throw new BusinessException(ResultCode.INTERVIEW_NOT_BELONG);
-        }
-        if ("COMPLETED".equals(record.getStatus())) {
+        if ("COMPLETED".equals(record.getStatus()))
             throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
-        }
-        if (!"AGENT".equals(record.getMode())) {
+        if (!"AGENT".equals(record.getMode()))
             throw new BusinessException(ResultCode.BAD_REQUEST, "该面试不是Agent模式");
-        }
 
-        // 2. 加载对话历史
-        List<Map<String, Object>> messages = parseHistory(record.getConversationHistory());
-        messages.add(Map.of("role", "user", "content", userMessage));
+        // 2. 加载对话历史并追加用户消息
+        List<Map<String, Object>> chatHistory = loadChatHistory(record.getConversationHistory());
+        saveChatMessage(chatHistory, "user", userMessage);
 
-        List<Map<String, Object>> tools = PromptTemplate.buildAgentTools();
-
-        // 3. 循环调用 AI
-        List<ChatMessageVO> responseMessages = new ArrayList<>();
-        int loopCount = 0;
-        boolean finished = false;
-
-        while (loopCount < MAX_LOOP && !finished) {
-            loopCount++;
-            log.info("Agent 循环第{}轮: recordId={}", loopCount, recordId);
-
-            ToolCallResponse resp = deepSeekClient.chatWithTools(messages, tools, 0.7);
-
-            // 添加文本消息
-            ChatMessageVO contentMsg = buildContentMsg(resp.getContent());
-            if (contentMsg != null) {
-                responseMessages.add(contentMsg);
-            }
-
-            if (resp.hasToolCalls()) {
-                // 把 assistant 消息（含 tool_calls）追加到历史
-                appendAssistantMessage(messages, resp.getContent(), resp.getToolCalls());
-
-                for (ToolCall tc : resp.getToolCalls()) {
-                    ChatMessageVO toolMsg;
-                    if ("finish_interview".equals(tc.getName())) {
-                        toolMsg = executeFinishInterview(tc, record, messages);
-                        finished = true;
-                    } else {
-                        toolMsg = executeTool(tc, record.getId(), messages);
-                    }
-                    if (toolMsg != null) {
-                        responseMessages.add(toolMsg);
-                    }
-                }
-            } else {
-                // AI 没有调工具，只是发了一段文字（如打招呼），等用户输入
-                appendAssistantMessage(messages, resp.getContent(), null);
-                break;
-            }
-        }
-
-        if (loopCount >= MAX_LOOP && !finished) {
-            log.warn("Agent 循环次数超限: recordId={}", recordId);
-        }
-
-        // 4. 保存对话历史
-        record.setConversationHistory(JSONUtil.toJsonStr(messages));
-        recordMapper.updateById(record);
-
-        return new AgentChatResponse(recordId, responseMessages, record.getStatus(), record.getTotalScore());
-    }
-
-    // ==================== 私有方法 ====================
-
-    /** 构建纯文字消息（无 action） */
-    private ChatMessageVO buildContentMsg(String content) {
-        if (content == null || content.isBlank()) {
-            return null;
-        }
-        ChatMessageVO vo = new ChatMessageVO();
-        vo.setRole("assistant");
-        vo.setContent(content);
-        return vo;
-    }
-
-    /** 执行工具调用（ask_question / evaluate_answer） */
-    private ChatMessageVO executeTool(ToolCall tc, Long recordId, List<Map<String, Object>> messages) {
-        try {
-            JSONObject args = JSONUtil.parseObj(tc.getArguments());
-            String resultJson;
-
-            switch (tc.getName()) {
-                case "ask_question": {
-                    // 创建题目
-                    InterviewQuestion q = new InterviewQuestion();
-                    q.setRecordId(recordId);
-                    q.setQuestion(args.getStr("question"));
-                    q.setQuestionType(args.getStr("question_type"));
-                    JSONArray points = args.getJSONArray("expected_points");
-                    q.setExpectedPoints(points != null ? JSONUtil.toJsonStr(points) : "[]");
-
-                    // 计算题号
-                    long count = questionMapper.selectCount(
-                            new LambdaQueryWrapper<InterviewQuestion>()
-                                    .eq(InterviewQuestion::getRecordId, recordId));
-                    q.setQuestionOrder((int) count + 1);
-
-                    questionMapper.insert(q);
-
-                    // 更新 record 的 questionCount
-                    InterviewRecord record = recordMapper.selectById(recordId);
-                    record.setQuestionCount((int) count + 1);
-                    recordMapper.updateById(record);
-
-                    resultJson = JSONUtil.toJsonStr(Map.of("success", true, "questionId", q.getId()));
-                    log.info("Agent 出题: questionId={}, type={}", q.getId(), q.getQuestionType());
-
-                    // tool result message
-                    Map<String, Object> toolMsg = new LinkedHashMap<>();
-                    toolMsg.put("role", "tool");
-                    toolMsg.put("tool_call_id", tc.getId());
-                    toolMsg.put("content", resultJson);
-                    messages.add(toolMsg);
-
-                    // 返回给前端
-                    ChatMessageVO vo = new ChatMessageVO();
-                    vo.setRole("assistant");
-                    vo.setActionType("ask_question");
-                    vo.setQuestionId(q.getId());
-                    vo.setQuestion(q.getQuestion());
-                    vo.setQuestionType(q.getQuestionType());
-                    return vo;
-                }
-
-                case "evaluate_answer": {
-                    // 找到最新未评分的题目进行评分
-                    List<InterviewQuestion> questions = questionMapper.selectList(
-                            new LambdaQueryWrapper<InterviewQuestion>()
-                                    .eq(InterviewQuestion::getRecordId, recordId)
-                                    .orderByDesc(InterviewQuestion::getQuestionOrder));
-
-                    InterviewQuestion target = null;
-                    // 优先找 userAnswer 有值但 score 为 null 的（刚答完等待评分）
-                    for (InterviewQuestion q : questions) {
-                        if (q.getUserAnswer() != null && q.getScore() == null) {
-                            target = q;
-                            break;
-                        }
-                    }
-                    // 其次找最近一条追问有答案但没评分的
-                    if (target == null) {
-                        for (InterviewQuestion q : questions) {
-                            if (q.getFollowUpAnswer() != null && q.getFollowUpScore() == null) {
-                                target = q;
-                                break;
-                            }
-                        }
-                    }
-                    // 最后 fallback：找最近一条有 userAnswer 的
-                    if (target == null) {
-                        for (InterviewQuestion q : questions) {
-                            if (q.getUserAnswer() != null) {
-                                target = q;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (target == null) {
-                        log.warn("evaluate_answer 找不到可评分的题目");
-                        resultJson = JSONUtil.toJsonStr(Map.of("error", "找不到可评分的题目"));
-                        Map<String, Object> toolMsg = new LinkedHashMap<>();
-                        toolMsg.put("role", "tool");
-                        toolMsg.put("tool_call_id", tc.getId());
-                        toolMsg.put("content", resultJson);
-                        messages.add(toolMsg);
-                        return null;
-                    }
-
-                    BigDecimal score = new BigDecimal(args.getInt("score"));
-                    String feedback = args.getStr("feedback");
-                    String supplement = args.getStr("supplement");
-                    String followUp = args.getStr("follow_up_question");
-
-                    // 判断是评分主回答还是追问
-                    if (target.getFollowUpAnswer() != null && target.getFollowUpScore() == null) {
-                        // 评分追问
-                        target.setFollowUpScore(score);
-                        target.setFollowUpFeedback(feedback);
-                        target.setFollowUpAnsweredAt(LocalDateTime.now());
-                    } else {
-                        // 评分主回答
-                        target.setScore(score);
-                        target.setScoreBreakdown(JSONUtil.toJsonStr(args));
-                        target.setFeedback(feedback);
-                        target.setSupplement(supplement);
-                        target.setFollowUpQuestion("null".equals(followUp) || followUp == null ? null : followUp);
-                        if (target.getUserAnswer() == null) {
-                            target.setUserAnswer("(Agent 模式自动记录)");
-                        }
-                        target.setAnsweredAt(LocalDateTime.now());
-                    }
-
-                    questionMapper.updateById(target);
-
-                    resultJson = JSONUtil.toJsonStr(Map.of("score", score.intValue()));
-                    log.info("Agent 评分: questionId={}, score={}, hasFollowUp={}",
-                            target.getId(), score, followUp != null && !"null".equals(followUp));
-
-                    Map<String, Object> toolMsg = new LinkedHashMap<>();
-                    toolMsg.put("role", "tool");
-                    toolMsg.put("tool_call_id", tc.getId());
-                    toolMsg.put("content", resultJson);
-                    messages.add(toolMsg);
-
-                    ChatMessageVO vo = new ChatMessageVO();
-                    vo.setRole("assistant");
-                    vo.setActionType("evaluate_answer");
-                    vo.setQuestionId(target.getId());
-                    vo.setScore(score);
-                    vo.setCorrectness(args.getInt("correctness"));
-                    vo.setDepth(args.getInt("depth"));
-                    vo.setExpression(args.getInt("expression"));
-                    vo.setFeedback(feedback);
-                    vo.setSupplement(supplement);
-                    vo.setFollowUpQuestion("null".equals(followUp) || followUp == null ? null : followUp);
-                    return vo;
-                }
-
-                default:
-                    log.warn("未知 tool: {}", tc.getName());
-                    resultJson = JSONUtil.toJsonStr(Map.of("error", "未知工具: " + tc.getName()));
-                    Map<String, Object> toolMsg = new LinkedHashMap<>();
-                    toolMsg.put("role", "tool");
-                    toolMsg.put("tool_call_id", tc.getId());
-                    toolMsg.put("content", resultJson);
-                    messages.add(toolMsg);
-                    return null;
-            }
-        } catch (Exception e) {
-            log.error("Agent 工具执行异常: tool={}", tc.getName(), e);
-            Map<String, Object> toolMsg = new LinkedHashMap<>();
-            toolMsg.put("role", "tool");
-            toolMsg.put("tool_call_id", tc.getId());
-            toolMsg.put("content", JSONUtil.toJsonStr(Map.of("error", e.getMessage())));
-            messages.add(toolMsg);
-            return null;
-        }
-    }
-
-    /** 执行 finish_interview — 生成报告并结束 */
-    private ChatMessageVO executeFinishInterview(ToolCall tc, InterviewRecord record,
-                                                   List<Map<String, Object>> messages) {
-        JSONObject args = JSONUtil.parseObj(tc.getArguments());
-        String summary = args.getStr("summary");
-
-        // 查询所有题目
+        // 3. 找到当前题目，存储用户回答
         List<InterviewQuestion> questions = questionMapper.selectList(
                 new LambdaQueryWrapper<InterviewQuestion>()
-                        .eq(InterviewQuestion::getRecordId, record.getId())
+                        .eq(InterviewQuestion::getRecordId, recordId)
                         .orderByAsc(InterviewQuestion::getQuestionOrder));
 
-        // 构建 Q&A JSON
-        JSONArray questionsJson = new JSONArray();
+        InterviewQuestion currentQ = findCurrentQuestion(questions);
+        if (currentQ == null) {
+            log.warn("找不到当前题目，创建新题占位");
+            currentQ = new InterviewQuestion();
+            currentQ.setRecordId(recordId);
+            currentQ.setQuestion("(系统占位)");
+            currentQ.setQuestionType("TECH_BASIC");
+            currentQ.setExpectedPoints("[]");
+            currentQ.setQuestionOrder(questions.size() + 1);
+            currentQ.setUserAnswer(userMessage);
+            questionMapper.insert(currentQ);
+        } else if (currentQ.getFollowUpQuestion() != null
+                && currentQ.getFollowUpAnswer() == null) {
+            currentQ.setFollowUpAnswer(userMessage);
+            questionMapper.updateById(currentQ);
+        } else {
+            currentQ.setUserAnswer(userMessage);
+            questionMapper.updateById(currentQ);
+        }
+
+        // 4. 计算当前状态
+        int questionCount = questions.size();
+        int followUpDepth = countFollowUpDepth(currentQ);
+
+        // 5. Orchestrator 决策 → 必然是 EVALUATE
+        JSONObject decision = runOrchestrator(questionCount, followUpDepth, null, "USER_ANSWERED");
+        log.info("Orchestrator 决策: {}", decision.getStr("action"));
+
+        // 6. Evaluator 评分
+        boolean isFollowUp = currentQ.getFollowUpQuestion() != null
+                && currentQ.getFollowUpAnswer() != null;
+        String answer = isFollowUp ? currentQ.getFollowUpAnswer() : currentQ.getUserAnswer();
+        String questionText = isFollowUp ? currentQ.getFollowUpQuestion() : currentQ.getQuestion();
+        JSONObject scoreResult = runEvaluator(questionText,
+                currentQ.getExpectedPoints(), answer, isFollowUp);
+
+        // 7. 更新题目评分
+        BigDecimal totalScore = new BigDecimal(scoreResult.getInt("total_score"));
+        if (isFollowUp) {
+            currentQ.setFollowUpScore(totalScore);
+            currentQ.setFollowUpFeedback(scoreResult.getStr("feedback"));
+            currentQ.setFollowUpAnsweredAt(LocalDateTime.now());
+        } else {
+            currentQ.setScore(totalScore);
+            currentQ.setScoreBreakdown(JSONUtil.toJsonStr(scoreResult));
+            currentQ.setFeedback(scoreResult.getStr("feedback"));
+            currentQ.setSupplement(scoreResult.getStr("supplement"));
+            currentQ.setAnsweredAt(LocalDateTime.now());
+        }
+        questionMapper.updateById(currentQ);
+
+        List<ChatMessageVO> responseMessages = new ArrayList<>();
+        responseMessages.add(buildScoreVO(currentQ, scoreResult, isFollowUp));
+        saveChatMessage(chatHistory, "assistant",
+                buildScoreDisplay(currentQ, scoreResult, isFollowUp));
+
+        // 8. Orchestrator 再决策 → NEXT_QUESTION / FOLLOW_UP / FINISH
+        decision = runOrchestrator(questionCount, followUpDepth,
+                totalScore.intValue(), "EVALUATED");
+        String action = decision.getStr("action");
+        log.info("Orchestrator 评分后决策: action={}, reason={}", action, decision.getStr("reason"));
+
+        // 9. 执行决策
+        switch (action) {
+            case "FOLLOW_UP": {
+                if (followUpDepth >= MAX_FOLLOW_UP_DEPTH) {
+                    log.warn("Orchestrator 返回 FOLLOW_UP 但已达上限，强制 NEXT_QUESTION");
+                    action = "NEXT_QUESTION";
+                    // fall through to NEXT_QUESTION
+                } else {
+                    JSONObject followUpResult = runInterviewer(record, "SAME", "",
+                            currentQ.getQuestion(), answer,
+                            scoreResult.getStr("feedback"), followUpDepth + 1);
+                    currentQ.setFollowUpQuestion(followUpResult.getStr("question"));
+                    questionMapper.updateById(currentQ);
+
+                    ChatMessageVO fuVO = buildFollowUpVO(currentQ, followUpResult.getStr("question"));
+                    responseMessages.add(fuVO);
+                    saveChatMessage(chatHistory, "assistant",
+                            "🔍 追问：" + followUpResult.getStr("question"));
+                    break;
+                }
+            }
+            case "NEXT_QUESTION": {
+                if (questionCount >= MAX_TOTAL_ROUNDS) {
+                    log.info("已达最大轮次限制，强制结束");
+                    action = "FINISH";
+                    // fall through to FINISH
+                } else {
+                    JSONObject newQ = runInterviewer(record,
+                            scoreToDifficultyHint(totalScore.intValue()),
+                            buildPreviousQuestionsSummary(questions),
+                            null, null, null, 0);
+                    InterviewQuestion nq = saveQuestion(recordId, newQ, questionCount + 1);
+                    record.setQuestionCount(questionCount + 1);
+
+                    ChatMessageVO qVO = buildQuestionVO(nq);
+                    responseMessages.add(qVO);
+                    saveChatMessage(chatHistory, "assistant", buildQuestionDisplay(nq));
+                    break;
+                }
+            }
+            case "FINISH": {
+                // fall through to finish
+            }
+            default: {
+                if (!"FINISH".equals(action) && !"NEXT_QUESTION".equals(action)
+                        && !"FOLLOW_UP".equals(action)) {
+                    log.warn("Orchestrator 返回未知动作: {}，默认结束", action);
+                }
+                ChatMessageVO finishVO = executeFinish(record, questions);
+                responseMessages.add(finishVO);
+                saveChatMessage(chatHistory, "assistant",
+                        "面试结束。综合评分：" + record.getTotalScore() + "分");
+            }
+        }
+
+        // 10. 持久化
+        record.setConversationHistory(JSONUtil.toJsonStr(chatHistory));
+        recordMapper.updateById(record);
+
+        return new AgentChatResponse(recordId, responseMessages, record.getStatus(),
+                record.getTotalScore());
+    }
+
+    // ==================== 三个 Agent 方法 ====================
+
+    /**
+     * Orchestrator Agent — 流程调度 (temperature 0.5)
+     */
+    private JSONObject runOrchestrator(int questionCount, int followUpDepth,
+                                        Integer lastScore, String lastAction) {
+        String systemPrompt = PromptTemplate.buildOrchestratorSystemPrompt();
+        String userPrompt = PromptTemplate.buildOrchestratorUserPrompt(
+                questionCount, followUpDepth, lastScore, lastAction);
+        String raw = deepSeekClient.chat(systemPrompt, userPrompt, 0.5);
+        return parseAgentJson(raw, "Orchestrator");
+    }
+
+    /**
+     * Interviewer Agent — 出题 (temperature 0.7)
+     * <p>
+     * 两种模式：
+     * - 普通出题：followUpOriginalQuestion 为 null
+     * - 追问出题：followUpOriginalQuestion 非 null
+     */
+    private JSONObject runInterviewer(InterviewRecord record, String difficultyHint,
+                                       String previousSummary,
+                                       String followUpOriginalQuestion,
+                                       String followUpUserAnswer,
+                                       String evaluatorFeedback, int followUpDepth) {
+        String systemPrompt = PromptTemplate.buildInterviewerSystemPrompt(
+                record.getPosition(), record.getCompany(),
+                record.getDifficulty(), record.getResumeContent());
+
+        String userPrompt;
+        if (followUpOriginalQuestion != null) {
+            userPrompt = PromptTemplate.buildInterviewerFollowUpPrompt(
+                    followUpOriginalQuestion, followUpUserAnswer,
+                    evaluatorFeedback, followUpDepth);
+        } else {
+            userPrompt = PromptTemplate.buildInterviewerQuestionPrompt(
+                    record.getQuestionCount() + 1, difficultyHint, previousSummary);
+        }
+
+        String raw = deepSeekClient.chat(systemPrompt, userPrompt, 0.7);
+        return parseAgentJson(raw, "Interviewer");
+    }
+
+    /**
+     * Evaluator Agent — 评分 (temperature 0.2)
+     */
+    private JSONObject runEvaluator(String question, String expectedPoints,
+                                     String userAnswer, boolean isFollowUp) {
+        String systemPrompt = PromptTemplate.buildEvaluatorSystemPrompt();
+        String userPrompt = PromptTemplate.buildEvaluatorUserPrompt(
+                question, expectedPoints, userAnswer, isFollowUp);
+        String raw = deepSeekClient.chat(systemPrompt, userPrompt, 0.2);
+        return parseAgentJson(raw, "Evaluator");
+    }
+
+    // ==================== 辅助方法 ====================
+
+    /** 通用 JSON 解析 —— 含 markdown 清理和异常包装 */
+    private JSONObject parseAgentJson(String raw, String agentName) {
+        String cleaned = DeepSeekClient.cleanJson(raw);
+        try {
+            JSONObject obj = JSONUtil.parseObj(cleaned);
+            if (obj.isEmpty()) {
+                throw new BusinessException(ResultCode.AI_RESPONSE_FORMAT_ERROR,
+                        agentName + " 返回为空");
+            }
+            return obj;
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            log.error("{} 返回格式异常: raw={}", agentName, raw);
+            throw new BusinessException(ResultCode.AI_RESPONSE_FORMAT_ERROR,
+                    agentName + " 返回格式异常，请稍后重试");
+        }
+    }
+
+    /** 存储题目并返回实体 */
+    private InterviewQuestion saveQuestion(Long recordId, JSONObject result, int order) {
+        InterviewQuestion q = new InterviewQuestion();
+        q.setRecordId(recordId);
+        q.setQuestion(result.getStr("question"));
+        q.setQuestionType(result.getStr("question_type"));
+        q.setExpectedPoints(JSONUtil.toJsonStr(result.getJSONArray("expected_points")));
+        q.setQuestionOrder(order);
+        questionMapper.insert(q);
+        return q;
+    }
+
+    /** 找到当前正在进行的题目 */
+    private InterviewQuestion findCurrentQuestion(List<InterviewQuestion> questions) {
+        if (questions.isEmpty()) return null;
+        // 倒序找：优先返回有追问未答的，其次返回主回答未答的
+        for (int i = questions.size() - 1; i >= 0; i--) {
+            InterviewQuestion q = questions.get(i);
+            if (q.getFollowUpQuestion() != null && q.getFollowUpAnswer() == null) return q;
+        }
+        for (int i = questions.size() - 1; i >= 0; i--) {
+            InterviewQuestion q = questions.get(i);
+            if (q.getUserAnswer() == null) return q;
+        }
+        // 所有题都答了，返回最后一题
+        return questions.get(questions.size() - 1);
+    }
+
+    /** 计算当前题目的追问深度 */
+    private int countFollowUpDepth(InterviewQuestion q) {
+        if (q.getFollowUpQuestion() == null) return 0;
+        if (q.getFollowUpAnswer() == null) return 1; // 追问已出但还没答
+        return q.getFollowUpScore() != null ? 1 : 1; // 追问已答（可能已评分或未评分）
+    }
+
+    /** 分数 → 难度建议 */
+    private String scoreToDifficultyHint(int score) {
+        if (score >= 85) return "HARDER";
+        if (score < 60) return "EASIER";
+        return "SAME";
+    }
+
+    /** 构建已出题目摘要（避免重复） */
+    private String buildPreviousQuestionsSummary(List<InterviewQuestion> questions) {
+        if (questions.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (InterviewQuestion q : questions) {
+            sb.append("- [").append(q.getQuestionType()).append("] ")
+                    .append(q.getQuestion());
+            if (q.getQuestion().length() > 30) {
+                sb.setLength(sb.length() - q.getQuestion().length() + 30);
+                sb.append("...");
+            }
+            sb.append("\n");
+        }
+        return sb.toString();
+    }
+
+    /** 保存消息到对话历史 */
+    private void saveChatMessage(List<Map<String, Object>> history,
+                                  String role, String content) {
+        Map<String, Object> msg = new LinkedHashMap<>();
+        msg.put("role", role);
+        msg.put("content", content);
+        msg.put("time", System.currentTimeMillis());
+        history.add(msg);
+    }
+
+    /** 加载对话历史 */
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> loadChatHistory(String json) {
+        if (json == null || json.isEmpty()) return new ArrayList<>();
+        try {
+            return (List<Map<String, Object>>) (List<?>) JSONUtil.parseArray(json).toList(Map.class);
+        } catch (Exception e) {
+            log.warn("加载对话历史失败", e);
+            return new ArrayList<>();
+        }
+    }
+
+    // ==================== 结束面试 ====================
+
+    private ChatMessageVO executeFinish(InterviewRecord record,
+                                         List<InterviewQuestion> questions) {
+        // 计算平均分
         BigDecimal totalScore = BigDecimal.ZERO;
         int answeredCount = 0;
-
         for (InterviewQuestion q : questions) {
-            JSONObject item = new JSONObject();
-            item.put("question", q.getQuestion());
-            item.put("type", q.getQuestionType());
-            item.put("answer", q.getUserAnswer() != null ? q.getUserAnswer() : "未作答");
-            item.put("score", q.getScore());
-            item.put("feedback", q.getFeedback());
-            if (q.getFollowUpQuestion() != null) {
-                JSONObject followUp = new JSONObject();
-                followUp.put("question", q.getFollowUpQuestion());
-                followUp.put("answer", q.getFollowUpAnswer());
-                followUp.put("score", q.getFollowUpScore());
-                followUp.put("feedback", q.getFollowUpFeedback());
-                item.put("followUp", followUp);
-            }
-            questionsJson.add(item);
-
             if (q.getScore() != null) {
                 totalScore = totalScore.add(q.getScore());
                 answeredCount++;
             }
         }
-
-        // 调用 AI 生成报告
         BigDecimal avgScore = answeredCount > 0
                 ? totalScore.divide(new BigDecimal(answeredCount), 1, RoundingMode.HALF_UP)
                 : BigDecimal.ZERO;
 
+        // 生成报告
         String report;
         try {
-            report = aiService.generateReport(
-                    record.getPosition(), record.getCompany(),
+            report = aiService.generateReport(record.getPosition(), record.getCompany(),
                     record.getDifficulty(), record.getJobType(),
-                    questionsJson.toString());
+                    buildReportQuestionsJson(questions));
         } catch (Exception e) {
-            log.error("Agent 报告生成失败", e);
-            report = summary != null ? summary : "面试结束。平均分：" + avgScore;
+            log.error("报告生成失败", e);
+            report = "面试结束。平均分：" + avgScore;
         }
 
-        // 更新 record
         record.setReport(report);
         record.setTotalScore(avgScore);
         record.setStatus("COMPLETED");
         record.setFinishedAt(LocalDateTime.now());
         recordMapper.updateById(record);
 
-        // tool result message
-        String resultJson = JSONUtil.toJsonStr(Map.of("done", true, "avgScore", avgScore));
-        Map<String, Object> toolMsg = new LinkedHashMap<>();
-        toolMsg.put("role", "tool");
-        toolMsg.put("tool_call_id", tc.getId());
-        toolMsg.put("content", resultJson);
-        messages.add(toolMsg);
-
-        log.info("Agent 面试结束: recordId={}, avgScore={}", record.getId(), avgScore);
+        log.info("Subagent 面试结束: recordId={}, avgScore={}", record.getId(), avgScore);
 
         ChatMessageVO vo = new ChatMessageVO();
         vo.setRole("assistant");
         vo.setActionType("finish_interview");
-        vo.setContent(summary);
+        vo.setContent("面试结束，综合评分：" + avgScore + "分");
         vo.setScore(avgScore);
         return vo;
     }
 
-    /** 追加 assistant 消息（含可选的 tool_calls）到对话历史 */
-    @SuppressWarnings("unchecked")
-    private void appendAssistantMessage(List<Map<String, Object>> messages, String content,
-                                         List<ToolCall> toolCalls) {
-        Map<String, Object> msg = new LinkedHashMap<>();
-        msg.put("role", "assistant");
-        msg.put("content", content != null ? content : "");
-
-        if (toolCalls != null && !toolCalls.isEmpty()) {
-            List<Map<String, Object>> tcList = new ArrayList<>();
-            for (ToolCall tc : toolCalls) {
-                Map<String, Object> tcMap = new LinkedHashMap<>();
-                tcMap.put("id", tc.getId());
-                tcMap.put("type", "function");
-                Map<String, Object> func = new LinkedHashMap<>();
-                func.put("name", tc.getName());
-                func.put("arguments", tc.getArguments());
-                tcMap.put("function", func);
-                tcList.add(tcMap);
+    private String buildReportQuestionsJson(List<InterviewQuestion> questions) {
+        cn.hutool.json.JSONArray arr = new cn.hutool.json.JSONArray();
+        for (InterviewQuestion q : questions) {
+            JSONObject item = new JSONObject();
+            item.set("question", q.getQuestion());
+            item.set("type", q.getQuestionType());
+            item.set("answer", q.getUserAnswer() != null ? q.getUserAnswer() : "未作答");
+            item.set("score", q.getScore());
+            item.set("feedback", q.getFeedback());
+            if (q.getFollowUpQuestion() != null) {
+                JSONObject fu = new JSONObject();
+                fu.set("question", q.getFollowUpQuestion());
+                fu.set("answer", q.getFollowUpAnswer());
+                fu.set("score", q.getFollowUpScore());
+                fu.set("feedback", q.getFollowUpFeedback());
+                item.set("followUp", fu);
             }
-            msg.put("tool_calls", tcList);
+            arr.add(item);
         }
-
-        messages.add(msg);
+        return arr.toString();
     }
 
-    /** 解析 conversation_history JSON 为 messages 列表 */
-    @SuppressWarnings("unchecked")
-    private List<Map<String, Object>> parseHistory(String historyJson) {
-        if (historyJson == null || historyJson.isEmpty()) {
-            return new ArrayList<>();
+    // ==================== ChatMessageVO 构建方法 ====================
+
+    private ChatMessageVO buildQuestionVO(InterviewQuestion q) {
+        ChatMessageVO vo = new ChatMessageVO();
+        vo.setRole("assistant");
+        vo.setActionType("ask_question");
+        vo.setQuestionId(q.getId());
+        vo.setQuestion(q.getQuestion());
+        vo.setQuestionType(q.getQuestionType());
+        return vo;
+    }
+
+    private ChatMessageVO buildScoreVO(InterviewQuestion q, JSONObject score,
+                                        boolean isFollowUp) {
+        ChatMessageVO vo = new ChatMessageVO();
+        vo.setRole("assistant");
+        vo.setActionType("evaluate_answer");
+        vo.setQuestionId(q.getId());
+        vo.setScore(new BigDecimal(score.getInt("total_score")));
+        vo.setCorrectness(score.getInt("correctness"));
+        vo.setDepth(score.getInt("depth"));
+        vo.setExpression(score.getInt("expression"));
+        vo.setFeedback(score.getStr("feedback"));
+        if (!isFollowUp) {
+            vo.setSupplement(score.getStr("supplement"));
         }
-        try {
-            JSONArray arr = JSONUtil.parseArray(historyJson);
-            List<Map<String, Object>> messages = new ArrayList<>();
-            for (int i = 0; i < arr.size(); i++) {
-                JSONObject obj = arr.getJSONObject(i);
-                Map<String, Object> msg = new LinkedHashMap<>();
-                msg.put("role", obj.getStr("role"));
-                msg.put("content", obj.getStr("content"));
+        return vo;
+    }
 
-                // 恢复 tool_calls 数组（如果有）
-                JSONArray rawToolCalls = obj.getJSONArray("tool_calls");
-                if (rawToolCalls != null && !rawToolCalls.isEmpty()) {
-                    List<Map<String, Object>> tcList = new ArrayList<>();
-                    for (int j = 0; j < rawToolCalls.size(); j++) {
-                        JSONObject rtc = rawToolCalls.getJSONObject(j);
-                        Map<String, Object> tcMap = new LinkedHashMap<>();
-                        tcMap.put("id", rtc.getStr("id"));
-                        tcMap.put("type", rtc.getStr("type"));
-                        JSONObject func = rtc.getJSONObject("function");
-                        tcMap.put("function", Map.of(
-                                "name", func.getStr("name"),
-                                "arguments", func.getStr("arguments")));
-                        tcList.add(tcMap);
-                    }
-                    msg.put("tool_calls", tcList);
-                }
+    private ChatMessageVO buildFollowUpVO(InterviewQuestion q, String followUpText) {
+        ChatMessageVO vo = new ChatMessageVO();
+        vo.setRole("assistant");
+        vo.setActionType("ask_question");
+        vo.setQuestionId(q.getId());
+        vo.setQuestion(followUpText);
+        vo.setQuestionType(q.getQuestionType());
+        return vo;
+    }
 
-                // 恢复 tool_call_id（tool 消息）
-                String toolCallId = obj.getStr("tool_call_id");
-                if (toolCallId != null && !toolCallId.isEmpty()) {
-                    msg.put("tool_call_id", toolCallId);
-                }
+    private String buildQuestionDisplay(InterviewQuestion q) {
+        return "📝 第" + q.getQuestionOrder() + "题 [" + q.getQuestionType() + "]："
+                + q.getQuestion();
+    }
 
-                messages.add(msg);
-            }
-            return messages;
-        } catch (Exception e) {
-            log.warn("解析对话历史失败", e);
-            return new ArrayList<>();
-        }
+    private String buildScoreDisplay(InterviewQuestion q, JSONObject score,
+                                      boolean isFollowUp) {
+        return (isFollowUp ? "📊 追问评分：" : "📊 评分：")
+                + score.getInt("total_score") + "分 | "
+                + "正确性" + score.getInt("correctness")
+                + " 深度" + score.getInt("depth")
+                + " 表达" + score.getInt("expression")
+                + "\n" + score.getStr("feedback");
     }
 }

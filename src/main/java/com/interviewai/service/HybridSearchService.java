@@ -42,6 +42,19 @@ public interface HybridSearchService {
     Map<String, Object> evalRecall(Long userId, String evalGroup, int topK);
 
     /**
+     * RAGAS 四维评估：基于标注数据集，对比三路检索的
+     * Faithfulness / AnswerRelevancy / ContextPrecision / ContextRecall
+     *
+     * @param userId       用户ID
+     * @param evalGroup    评估分组
+     * @param topK         评估的 TopK
+     * @param generateAnswers 是否为每条 query 生成 AI 回答（开启后耗时较长）
+     * @return 四维 × 三路对比报告
+     */
+    Map<String, Object> evalRagas(Long userId, String evalGroup, int topK,
+                                   boolean generateAnswers);
+
+    /**
      * 混合检索 + AI 流式问答
      * <p>
      * 先检索召回 Top-K 笔记，然后 DeepSeek 流式生成 AI 回答。

@@ -14,6 +14,7 @@ import com.interviewai.service.HybridSearchService;
 import com.interviewai.utils.Bm25Index;
 import com.interviewai.utils.DeepSeekClient;
 import com.interviewai.utils.RerankerClient;
+import com.interviewai.utils.RagasMetrics;
 import com.interviewai.vo.KnowledgeVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -158,7 +159,7 @@ public class HybridSearchServiceImpl implements HybridSearchService {
     @Override
     public Map<String, Object> searchCompare(String keyword, Long userId, int topK) {
         Map<String, Object> report = new LinkedHashMap<>();
-        report.put("keyword", keyword);
+        report.put("query", keyword);
         report.put("topK", topK);
 
         List<KnowledgeEntry> allEntries = knowledgeEntryMapper.selectList(
@@ -237,14 +238,14 @@ public class HybridSearchServiceImpl implements HybridSearchService {
         int count = evalList.size();
 
         for (SearchEval eval : evalList) {
-            Set<Long> relevant = parseRelevantIds(eval.getRelevantEntryIds());
+            Set<Long> relevant = parseRelevantIds(eval.getRelevantIds());
             if (relevant.isEmpty()) {
                 count--;
                 continue;
             }
 
             // BM25
-            List<Long> bm25Ids = bm25Index.search(eval.getKeyword(), topK).stream()
+            List<Long> bm25Ids = bm25Index.search(eval.getQuery(), topK).stream()
                     .filter(userEntryIds::contains)
                     .collect(Collectors.toList());
             bm25RecallSum += recallAtK(relevant, bm25Ids);
@@ -252,13 +253,13 @@ public class HybridSearchServiceImpl implements HybridSearchService {
 
             // 向量
             List<KnowledgeVO> vecResults = embeddingService.semanticSearch(
-                    eval.getKeyword(), embedCandidates, topK);
+                    eval.getQuery(), embedCandidates, topK);
             List<Long> vecIds = vecResults.stream().map(KnowledgeVO::getId).collect(Collectors.toList());
             vecRecallSum += recallAtK(relevant, vecIds);
             vecMrrSum += mrr(relevant, vecIds);
 
             // 混合
-            List<KnowledgeVO> hybResults = hybridSearch(eval.getKeyword(), userId, topK);
+            List<KnowledgeVO> hybResults = hybridSearch(eval.getQuery(), userId, topK);
             List<Long> hybIds = hybResults.stream().map(KnowledgeVO::getId).collect(Collectors.toList());
             hybRecallSum += recallAtK(relevant, hybIds);
             hybMrrSum += mrr(relevant, hybIds);
@@ -333,9 +334,6 @@ public class HybridSearchServiceImpl implements HybridSearchService {
         String userPrompt = "用户问题：" + keyword + "\n\n相关笔记内容：\n" + context;
 
         // Step 4: 流式生成 (直接调 deepSeekClient，不经过 AiService)
-        com.interviewai.utils.DeepSeekClient deepSeekClient =
-                getDeepSeekClient();
-
         String fullAnswer = deepSeekClient.chatStream(systemPrompt, userPrompt, 0.5, onChunk);
         onDone.accept(fullAnswer);
     }
@@ -423,10 +421,198 @@ public class HybridSearchServiceImpl implements HybridSearchService {
         return vo;
     }
 
-    /**
-     * 获取 DeepSeekClient（Spring 容器获取）
-     */
-    private com.interviewai.utils.DeepSeekClient getDeepSeekClient() {
-        return deepSeekClient;
+    // ==================== RAGAS 四维评估 ====================
+
+    @Override
+    public Map<String, Object> evalRagas(Long userId, String evalGroup, int topK,
+                                          boolean generateAnswers) {
+        // 加载评估数据集
+        List<SearchEval> evalList = searchEvalMapper.selectList(
+                new LambdaQueryWrapper<SearchEval>()
+                        .eq(SearchEval::getEvalGroup, evalGroup));
+
+        if (evalList.isEmpty()) {
+            return Map.of("message", "评估数据集为空",
+                    "evalGroup", evalGroup);
+        }
+
+        // 预加载用户笔记
+        List<KnowledgeEntry> allEntries = knowledgeEntryMapper.selectList(
+                new LambdaQueryWrapper<KnowledgeEntry>()
+                        .eq(KnowledgeEntry::getUserId, userId));
+        Set<Long> userEntryIds = allEntries.stream()
+                .map(KnowledgeEntry::getId).collect(Collectors.toSet());
+        Map<Long, KnowledgeEntry> entryMap = allEntries.stream()
+                .collect(Collectors.toMap(KnowledgeEntry::getId, e -> e, (a, b) -> a));
+        List<KnowledgeEntry> embedCandidates = allEntries.stream()
+                .filter(e -> e.getEmbedding() != null && !e.getEmbedding().isEmpty())
+                .collect(Collectors.toList());
+        List<KnowledgeChunk> allChunks = knowledgeChunkMapper.selectList(
+                new LambdaQueryWrapper<KnowledgeChunk>()
+                        .in(KnowledgeChunk::getEntryId, userEntryIds)
+                        .isNotNull(KnowledgeChunk::getEmbedding)
+                        .ne(KnowledgeChunk::getEmbedding, ""));
+
+        // 初始化 RAGAS 引擎
+        RagasMetrics ragas = new RagasMetrics(deepSeekClient, embeddingService);
+
+        // 三路指标累加
+        MetricsAcc bm25Acc = new MetricsAcc();
+        MetricsAcc vecAcc = new MetricsAcc();
+        MetricsAcc hybAcc = new MetricsAcc();
+        int count = 0;
+
+        for (SearchEval eval : evalList) {
+            Set<Long> relevant = parseRelevantIds(eval.getRelevantIds());
+            if (relevant.isEmpty()) continue;
+
+            // BM25 召回
+            List<Long> bm25Ids = bm25Index.search(eval.getQuery(), topK).stream()
+                    .filter(userEntryIds::contains).collect(Collectors.toList());
+            List<String> bm25Contexts = idsToContents(bm25Ids, entryMap);
+
+            // 向量召回
+            List<Long> vecIds = vectorSearch(eval.getQuery(), embedCandidates,
+                    allChunks, topK);
+            List<String> vecContexts = idsToContents(vecIds, entryMap);
+
+            // 混合召回
+            List<KnowledgeVO> hybResults = hybridSearch(eval.getQuery(), userId, topK);
+            List<Long> hybIds = hybResults.stream().map(KnowledgeVO::getId)
+                    .collect(Collectors.toList());
+            List<String> hybContexts = hybResults.stream()
+                    .map(v -> v.getContent() != null ? v.getContent() : "")
+                    .collect(Collectors.toList());
+
+            // AI 回答（可选，费时）
+            String bm25Answer = null, vecAnswer = null, hybAnswer = null;
+            if (generateAnswers) {
+                bm25Answer = generateRagAnswer(eval.getQuery(), bm25Contexts, entryMap, bm25Ids);
+                vecAnswer = generateRagAnswer(eval.getQuery(), vecContexts, entryMap, vecIds);
+                hybAnswer = generateRagAnswer(eval.getQuery(), hybContexts, entryMap, hybIds);
+            }
+
+            // 四维评估
+            bm25Acc.add(ragas.evaluate(eval.getQuery(), bm25Answer, bm25Contexts,
+                    bm25Ids, relevant, topK));
+            vecAcc.add(ragas.evaluate(eval.getQuery(), vecAnswer, vecContexts,
+                    vecIds, relevant, topK));
+            hybAcc.add(ragas.evaluate(eval.getQuery(), hybAnswer, hybContexts,
+                    hybIds, relevant, topK));
+            count++;
+        }
+
+        if (count == 0) {
+            return Map.of("message", "评估数据集中无有效标注");
+        }
+
+        // 构建对比报告
+        Map<String, Object> report = new LinkedHashMap<>();
+        report.put("evalGroup", evalGroup);
+        report.put("topK", topK);
+        report.put("queryCount", count);
+        report.put("generateAnswers", generateAnswers);
+        report.put("metrics", Map.of(
+                "BM25", buildMetricsSummary(bm25Acc, count),
+                "Vector", buildMetricsSummary(vecAcc, count),
+                "Hybrid", buildMetricsSummary(hybAcc, count)
+        ));
+
+        log.info("RAGAS 评估完成: group={}, queries={}, topK={}",
+                evalGroup, count, topK);
+        return report;
+    }
+
+    // ==================== RAGAS 辅助方法 ====================
+
+    /** ID 列表转文档内容列表 */
+    private List<String> idsToContents(List<Long> ids, Map<Long, KnowledgeEntry> entryMap) {
+        return ids.stream()
+                .map(entryMap::get)
+                .filter(Objects::nonNull)
+                .map(e -> e.getContent() != null ? e.getContent() : "")
+                .collect(Collectors.toList());
+    }
+
+    /** 向量召回（复用逻辑，不重复查 embedding） */
+    private List<Long> vectorSearch(String keyword, List<KnowledgeEntry> embedCandidates,
+                                     List<KnowledgeChunk> allChunks, int topK) {
+        Set<Long> vectorIds = new LinkedHashSet<>();
+        if (!allChunks.isEmpty()) {
+            float[] queryEmb = embeddingService.embed(keyword);
+            Map<Long, Double> entryBestScore = new HashMap<>();
+            for (KnowledgeChunk chunk : allChunks) {
+                float[] chunkEmb = embeddingService.parseEmbedding(chunk.getEmbedding());
+                if (chunkEmb == null) continue;
+                double score = embeddingService.cosineSimilarity(queryEmb, chunkEmb);
+                double current = entryBestScore.getOrDefault(chunk.getEntryId(), -1.0);
+                if (score > current) entryBestScore.put(chunk.getEntryId(), score);
+            }
+            vectorIds = entryBestScore.entrySet().stream()
+                    .sorted(Map.Entry.<Long, Double>comparingByValue().reversed())
+                    .limit(topK)
+                    .map(Map.Entry::getKey)
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+        } else {
+            List<KnowledgeVO> vecResults = embeddingService.semanticSearch(
+                    keyword, embedCandidates, topK);
+            vectorIds = vecResults.stream().map(KnowledgeVO::getId)
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+        }
+        return new ArrayList<>(vectorIds);
+    }
+
+    /** 生成 RAG 回答（基于检索到的上下文） */
+    private String generateRagAnswer(String keyword, List<String> contexts,
+                                      Map<Long, KnowledgeEntry> entryMap,
+                                      List<Long> retrievedIds) {
+        if (contexts.isEmpty()) return null;
+        try {
+            StringBuilder ctx = new StringBuilder();
+            for (int i = 0; i < Math.min(contexts.size(), 5); i++) {
+                String content = contexts.get(i);
+                ctx.append(content, 0, Math.min(content.length(), 500)).append("\n\n");
+            }
+            String system = "基于提供的文档内容回答问题，不要编造信息。";
+            String prompt = "用户问题：" + keyword + "\n\n参考文档：\n" + ctx;
+            return deepSeekClient.chat(system, prompt, 0.3);
+        } catch (Exception e) {
+            log.warn("RAG 回答生成失败: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /** 构建单路指标汇总 */
+    private Map<String, Object> buildMetricsSummary(MetricsAcc acc, int count) {
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("contextPrecision", round4(acc.cpSum / count));
+        summary.put("contextRecall", round4(acc.crSum / count));
+        if (acc.hasGenMetrics) {
+            summary.put("faithfulness", round4(acc.faithSum / count));
+            summary.put("answerRelevancy", round4(acc.arSum / count));
+        }
+        return summary;
+    }
+
+    // ==================== 内部指标累加器 ====================
+
+    private double round4(double v) {
+        return Math.round(v * 10000.0) / 10000.0;
+    }
+
+    private static class MetricsAcc {
+        double cpSum, crSum, faithSum, arSum;
+        boolean hasGenMetrics;
+
+        @SuppressWarnings("unchecked")
+        void add(Map<String, Object> evalResult) {
+            cpSum += ((Number) evalResult.get("contextPrecision")).doubleValue();
+            crSum += ((Number) evalResult.get("contextRecall")).doubleValue();
+            if (evalResult.containsKey("faithfulness")) {
+                faithSum += ((Number) evalResult.get("faithfulness")).doubleValue();
+                arSum += ((Number) evalResult.get("answerRelevancy")).doubleValue();
+                hasGenMetrics = true;
+            }
+        }
     }
 }

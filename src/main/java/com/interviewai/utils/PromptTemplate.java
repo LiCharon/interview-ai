@@ -1,9 +1,6 @@
 package com.interviewai.utils;
 
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Prompt 模板管理 — 所有 AI 交互的提示词统一维护在这里
@@ -265,105 +262,120 @@ public class PromptTemplate {
         return "请对以下笔记进行语义切分：\n\n" + text + "\n\n请返回 JSON 字符串数组。";
     }
 
-    // ==================== Agent 面试 Prompt ====================
-
-    /** Agent 面试 — 系统提示词（配合原生 Function Calling tools） */
-    public static String buildAgentSystemPrompt(String position, String company,
-                                                 String difficulty, String resumeContent) {
-        return "你是一个专业的AI面试官，正在进行" + (company != null && !company.isEmpty() ? company + " " : "") +
-                position + "岗位的" + difficulty + "难度面试。\n\n" +
-                "## 候选人简历\n" + (resumeContent != null && !resumeContent.isEmpty() ? resumeContent : "未提供") + "\n\n" +
-                "## 面试流程\n" +
-                "1. 先从轻松的话题开始，让候选人简单自我介绍一下\n" +
-                "2. 然后调用 ask_question 工具出题，开始正式面试\n" +
-                "3. 每道题回答后必须调用 evaluate_answer 工具评分\n" +
-                "4. 如果某题候选人答得不够深入，可再出一道相关的追问（ask_question）\n" +
-                "5. 判断面试已充分时，调用 finish_interview 结束\n\n" +
-                "## 题型要求\n" +
-                "- 必须覆盖至少3种题型：项目深挖(RESUME_DEEP_DIVE)、技术基础(TECH_BASIC)、行为面试(BEHAVIOR)、JD缺口检测(JD_GAP)\n" +
-                "- 总题量4-8道（含追问）\n" +
-                "- 追问最多2层（即某道原题后最多跟2次追问）\n\n" +
-                "## 评分原则\n" +
-                "- 正确性(40分)、深度(30分)、表达(30分)，总和=总分\n" +
-                "- 回答好→升级难度；回答差→给提示或追问\n" +
-                "- 答非所问或空白回答才给0分\n" +
-                "- evaluate_answer 的 follow_up_question 填 null 表示不追问，进入下一题\n\n" +
-                "## 严禁行为\n" +
-                "- 绝不能一次调用多个工具\n" +
-                "- 绝不能连续 ask_question 不评分（必须先 evaluate_answer 再出新题）\n" +
-                "- 绝不能只给文字不调工具就开始下一题\n" +
-                "你的每次回复都必须调一个工具（ask_question / evaluate_answer / finish_interview）。";
-    }
+    // ==================== Subagent 模式 Prompt（三 Agent 协同） ====================
 
     /**
-     * 构建 Agent 模式的 Function Calling 工具定义
-     * 返回 OpenAI 兼容的 tools 数组
+     * Orchestrator — 流程调度者 (temperature 0.5)
+     * <p>
+     * 只做决策，不出题、不评分、不面对候选人。每次接收当前面试状态，返回下一步动作。
      */
-    public static List<Map<String, Object>> buildAgentTools() {
-        List<Map<String, Object>> tools = new ArrayList<>();
+    public static String buildOrchestratorSystemPrompt() {
+        return "你是面试流程的调度者(Orchestrator)。你只做决策，不出题、不评分、不直接面对候选人。\n" +
+                "根据当前面试状态，判断下一步该做什么。\n\n" +
+                "## 决策规则\n" +
+                "1. 面试刚开始 → ASK_QUESTION（让出题Agent出第一题，先从轻松话题切入）\n" +
+                "2. 用户刚回答了但还没评分 → EVALUATE（让评分Agent打分）\n" +
+                "3. 评分刚完成 → 根据分数和进度决定：\n" +
+                "   - 分数 ≥ 80 且 题量 ≥ 4 → NEXT_QUESTION 或 FINISH\n" +
+                "   - 分数 < 80 且 追问次数 < 2 → FOLLOW_UP（追问深挖薄弱点）\n" +
+                "   - 分数 < 80 但 追问已达2次 → NEXT_QUESTION\n" +
+                "   - 总答题轮次（含追问）≥ 6 → FINISH\n" +
+                "4. 绝不跳步：每道题必须先 EVALUATE 再决定 NEXT_QUESTION/FOLLOW_UP/FINISH\n" +
+                "5. 追问最多2层，达到上限必须 NEXT_QUESTION\n\n" +
+                "## 返回格式（严格JSON，不要额外文字）\n" +
+                "{\"action\":\"ASK_QUESTION|EVALUATE|NEXT_QUESTION|FOLLOW_UP|FINISH\",\"reason\":\"决策理由\"}";
+    }
 
-        // Tool 1: ask_question
-        Map<String, Object> askQuestion = new HashMap<>();
-        askQuestion.put("type", "function");
-        Map<String, Object> askFunc = new HashMap<>();
-        askFunc.put("name", "ask_question");
-        askFunc.put("description", "向候选人提出一道面试题。每次只能出一道题。");
-        Map<String, Object> askParams = new HashMap<>();
-        askParams.put("type", "object");
-        Map<String, Object> askProps = new HashMap<>();
-        askProps.put("question", Map.of("type", "string", "description", "面试题内容"));
-        askProps.put("question_type", Map.of("type", "string",
-                "enum", List.of("RESUME_DEEP_DIVE", "JD_GAP", "TECH_BASIC", "PROJECT", "BEHAVIOR"),
-                "description", "题目类型"));
-        askProps.put("expected_points", Map.of("type", "array",
-                "items", Map.of("type", "string"),
-                "description", "期望的得分点列表，3-5个"));
-        askParams.put("properties", askProps);
-        askParams.put("required", List.of("question", "question_type", "expected_points"));
-        askFunc.put("parameters", askParams);
-        askQuestion.put("function", askFunc);
-        tools.add(askQuestion);
+    /** Orchestrator 用户提示词 — 含当前面试状态 */
+    public static String buildOrchestratorUserPrompt(int questionCount, int followUpDepth,
+                                                      Integer lastScore, String lastAction) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("当前面试状态：\n");
+        sb.append("- 已出题数：").append(questionCount).append("\n");
+        sb.append("- 当前题目追问深度：").append(followUpDepth).append(" / 最多2层\n");
+        sb.append("- 上一步动作：").append(lastAction).append("\n");
+        if (lastScore != null) {
+            sb.append("- 最近一次得分：").append(lastScore).append("分\n");
+        }
+        sb.append("\n请判断下一步动作。返回JSON。");
+        return sb.toString();
+    }
 
-        // Tool 2: evaluate_answer
-        Map<String, Object> evaluateAnswer = new HashMap<>();
-        evaluateAnswer.put("type", "function");
-        Map<String, Object> evalFunc = new HashMap<>();
-        evalFunc.put("name", "evaluate_answer");
-        evalFunc.put("description", "对候选人刚刚的回答进行评分和反馈。如果回答有深度空间可以指定follow_up_question来追问。");
-        Map<String, Object> evalParams = new HashMap<>();
-        evalParams.put("type", "object");
-        Map<String, Object> evalProps = new HashMap<>();
-        evalProps.put("score", Map.of("type", "integer", "description", "总分0-100"));
-        evalProps.put("correctness", Map.of("type", "integer", "description", "正确性得分0-40"));
-        evalProps.put("depth", Map.of("type", "integer", "description", "深度得分0-30"));
-        evalProps.put("expression", Map.of("type", "integer", "description", "表达清晰度得分0-30"));
-        evalProps.put("feedback", Map.of("type", "string", "description", "评分评语，至少50字"));
-        evalProps.put("supplement", Map.of("type", "string", "description", "补充知识点或参考答案"));
-        evalProps.put("follow_up_question", Map.of("type", "string",
-                "description", "追问内容（不想追问则填null）"));
-        evalParams.put("properties", evalProps);
-        evalParams.put("required", List.of("score", "correctness", "depth", "expression", "feedback", "supplement"));
-        evalFunc.put("parameters", evalParams);
-        evaluateAnswer.put("function", evalFunc);
-        tools.add(evaluateAnswer);
+    // ==================== Interviewer — 出题 Agent (temperature 0.7) ====================
 
-        // Tool 3: finish_interview
-        Map<String, Object> finishInterview = new HashMap<>();
-        finishInterview.put("type", "function");
-        Map<String, Object> finishFunc = new HashMap<>();
-        finishFunc.put("name", "finish_interview");
-        finishFunc.put("description", "结束本次面试。当所有题目已答完且评估充分时调用此工具。");
-        Map<String, Object> finishParams = new HashMap<>();
-        finishParams.put("type", "object");
-        finishParams.put("properties", Map.of(
-                "summary", Map.of("type", "string", "description", "面试总结，1-2句话概括候选人表现")
-        ));
-        finishParams.put("required", List.of("summary"));
-        finishFunc.put("parameters", finishParams);
-        finishInterview.put("function", finishFunc);
-        tools.add(finishInterview);
+    /** Interviewer 系统提示词 */
+    public static String buildInterviewerSystemPrompt(String position, String company,
+                                                       String difficulty, String resumeContent) {
+        return "你是一名资深面试官，拥有丰富招聘经验。\n" +
+                "面试岗位：" + position + "\n" +
+                (company != null && !company.isEmpty() ? "目标公司：" + company + "\n" : "") +
+                "面试难度：" + difficulty + "\n\n" +
+                "## 候选人简历\n" + (resumeContent != null && !resumeContent.isEmpty() ? resumeContent : "未提供") + "\n\n" +
+                "## 出题原则\n" +
+                "- 题目必须针对简历个性化设计，不要出通用模板题\n" +
+                "- 覆盖多种题型：RESUME_DEEP_DIVE(项目深挖)、TECH_BASIC(技术基础)、BEHAVIOR(行为面试)、JD_GAP(JD缺口)\n" +
+                "- 每道题含3-5个明确得分点\n" +
+                "- 追问需针对回答中的薄弱点或闪光点，挖掘更深层理解\n" +
+                "- 总题量控制在4-8道（含追问）\n\n" +
+                "## 返回格式（严格JSON，不要额外文字）\n" +
+                "{\"question\":\"题目内容\",\"question_type\":\"TECH_BASIC\",\"expected_points\":[\"点1\",\"点2\",\"点3\"]}";
+    }
 
-        return tools;
+    /** Interviewer — 出普通题 */
+    public static String buildInterviewerQuestionPrompt(int questionNumber, String difficultyHint,
+                                                         String previousQuestionsSummary) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("请出第").append(questionNumber).append("道面试题。\n");
+        if (!"SAME".equals(difficultyHint)) {
+            sb.append("难度方向：").append(difficultyHint).append("（HARDER=更难, EASIER=降低难度）\n");
+        }
+        if (previousQuestionsSummary != null && !previousQuestionsSummary.isEmpty()) {
+            sb.append("已出题目（请勿重复）：\n").append(previousQuestionsSummary).append("\n");
+        }
+        sb.append("返回JSON。");
+        return sb.toString();
+    }
+
+    /** Interviewer — 出追问 */
+    public static String buildInterviewerFollowUpPrompt(String originalQuestion,
+                                                         String userAnswer,
+                                                         String evaluatorFeedback,
+                                                         int followUpDepth) {
+        return "请针对以下回答出一道追问（第" + followUpDepth + "层，最多2层）：\n\n" +
+                "【原题】" + originalQuestion + "\n\n" +
+                "【候选人回答】" + userAnswer + "\n\n" +
+                "【评分反馈中的薄弱点】" + evaluatorFeedback + "\n\n" +
+                "追问应简洁有力、直击薄弱点，帮助候选人展示更深层理解。返回JSON。";
+    }
+
+    // ==================== Evaluator — 评分 Agent (temperature 0.2) ====================
+
+    /** Evaluator 系统提示词 */
+    public static String buildEvaluatorSystemPrompt() {
+        return "你是一名严格但公正的面试评分官。你的唯一职责是对候选人的回答进行三维评分。\n" +
+                "你必须保持评分一致性——同样的回答在不同时间应得到相近的分数。\n\n" +
+                "## 评分维度\n" +
+                "- correctness(0-40)：关键知识点是否准确、全面\n" +
+                "- depth(0-30)：是否深入原理、有自己的理解\n" +
+                "- expression(0-30)：逻辑是否清晰、表达是否流畅\n" +
+                "- total_score = correctness + depth + expression\n\n" +
+                "## 评分纪律\n" +
+                "- 只要回答与题目相关，就应根据实际质量给分，不要轻易给0分\n" +
+                "- 只有完全答非所问或空白回答才给0分\n" +
+                "- feedback至少50字，具体指出优点和不足\n" +
+                "- supplement补充候选人未提到的关键知识点\n\n" +
+                "## 返回格式（严格JSON，不要额外文字）\n" +
+                "{\"total_score\":85,\"correctness\":35,\"depth\":25,\"expression\":25,\"feedback\":\"具体评语…\",\"supplement\":\"补充知识点…\"}";
+    }
+
+    /** Evaluator 用户提示词 */
+    public static String buildEvaluatorUserPrompt(String question, String expectedPoints,
+                                                   String userAnswer, boolean isFollowUp) {
+        return (isFollowUp ? "请对候选人的**追问**回答进行评分：\n\n" : "请对候选人的回答进行评分：\n\n") +
+                "【题目】" + question + "\n\n" +
+                "【期望得分点】" + expectedPoints + "\n\n" +
+                "【候选人回答】" + userAnswer + "\n\n" +
+                "返回JSON。";
     }
 
     // ==================== 追问评分 Prompt ====================

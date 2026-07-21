@@ -151,6 +151,18 @@ public class KnowledgeController {
         return Result.success(hybridSearchService.evalRecall(userId, evalGroup, topK));
     }
 
+    @GetMapping("/eval-ragas")
+    @Operation(summary = "RAGAS 四维评估",
+            description = "基于标注数据集，从 Faithfulness / AnswerRelevancy / ContextPrecision / ContextRecall "
+                    + "四个维度评估三路检索质量。generateAnswers=true 时含生成质量评估（较慢）。")
+    public Result<Object> evalRagas(
+            @Parameter(description = "用户ID（从Token解析）") @RequestAttribute("userId") Long userId,
+            @Parameter(description = "评估分组（默认 baseline）") @RequestParam(defaultValue = "baseline") String evalGroup,
+            @Parameter(description = "Top K") @RequestParam(defaultValue = "5") @Min(1) @Max(20) int topK,
+            @Parameter(description = "是否生成AI回答用于评估生成质量") @RequestParam(defaultValue = "false") boolean generateAnswers) {
+        return Result.success(hybridSearchService.evalRagas(userId, evalGroup, topK, generateAnswers));
+    }
+
     @GetMapping("/{id}/related")
     @Operation(summary = "关联笔记发现", description = "AI 分析当前笔记，从用户其他笔记中发现知识关联")
     public Result<List<KnowledgeVO>> getRelated(

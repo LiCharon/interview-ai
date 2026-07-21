@@ -17,14 +17,17 @@ public class SearchEval {
     @TableId(type = IdType.AUTO)
     private Long id;
 
+    /** 用户ID */
+    private Long userId;
+
     /** 评估分组 */
     private String evalGroup;
 
     /** 搜索查询 */
-    private String keyword;
+    private String query;
 
-    /** 标注的相关笔记ID列表 (JSON数组字符串) */
-    private String relevantEntryIds;
+    /** 标注的相关笔记ID列表 (MySQL JSON类型) */
+    private String relevantIds;
 
     private LocalDateTime createdAt;
 }
