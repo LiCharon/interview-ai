@@ -41,14 +41,17 @@ public class RateLimitInterceptor implements HandlerInterceptor {
             return true;
         }
 
-        // 获取用户ID（由 JwtInterceptor 提前设置）
+        // 构建 Redis Key 标识：已登录用户用 userId，未登录（如注册/登录接口）降级为 IP
         Long userId = (Long) request.getAttribute("userId");
-        if (userId == null) {
-            return true;
+        String identity;
+        if (userId != null) {
+            identity = "u:" + userId;
+        } else {
+            identity = "ip:" + getClientIp(request);
         }
 
-        // 构建 Redis Key: rate_limit:{业务key}:{userId}
-        String redisKey = "rate_limit:" + rateLimit.key() + ":" + userId;
+        // 构建 Redis Key: rate_limit:{业务key}:{identity}
+        String redisKey = "rate_limit:" + rateLimit.key() + ":" + identity;
 
         try {
             // 先原子性地创建 key 并设置过期时间（SET NX EX）
@@ -61,16 +64,33 @@ public class RateLimitInterceptor implements HandlerInterceptor {
 
             // 判断是否超限（count 为 null 时放行，fail-open）
             if (count != null && count > rateLimit.count()) {
-                log.warn("接口限流触发: userId={}, key={}, count={}", userId, rateLimit.key(), count);
+                log.warn("接口限流触发: identity={}, key={}, count={}", identity, rateLimit.key(), count);
                 throw new BusinessException(ResultCode.INTERVIEW_LIMIT_EXCEEDED, rateLimit.message());
             }
         } catch (BusinessException e) {
             throw e; // 限流异常透传
         } catch (Exception e) {
             // Redis 不可用时 fail-open：记录错误但放行请求
-            log.error("限流 Redis 异常，放行请求: key={}, userId={}", rateLimit.key(), userId, e);
+            log.error("限流 Redis 异常，放行请求: key={}, identity={}", rateLimit.key(), identity, e);
         }
 
         return true;
+    }
+
+    /**
+     * 获取客户端真实 IP（考虑反向代理场景）
+     */
+    private String getClientIp(HttpServletRequest request) {
+        // 反向代理/负载均衡场景：从 X-Forwarded-For 取第一个
+        String xff = request.getHeader("X-Forwarded-For");
+        if (xff != null && !xff.isEmpty() && !"unknown".equalsIgnoreCase(xff)) {
+            return xff.split(",")[0].trim();
+        }
+        // 其他常见代理头
+        String realIp = request.getHeader("X-Real-IP");
+        if (realIp != null && !realIp.isEmpty()) {
+            return realIp;
+        }
+        return request.getRemoteAddr();
     }
 }

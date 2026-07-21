@@ -80,16 +80,24 @@ class RateLimitInterceptorTest {
         }
 
         @Test
-        @DisplayName("userId 为 null 放行：未登录用户无 userId，"
-                + "作为 key 写入 Redis 会导致 'rate_limit:x:null' 被所有未登录用户共享计数，"
-                + "一个用户的请求会耗尽其他人的配额")
-        void passesThroughWhenUserIdIsNull() throws NoSuchMethodException {
+        @DisplayName("userId 为 null 降级为 IP 限流：未登录用户（如注册/登录接口）"
+                + "通过客户端 IP 进行限流计数，防止暴力破解。"
+                + "IP 来自 getRemoteAddr，Redis Key 前缀为 ip:")
+        void fallsBackToIpWhenUserIdIsNull() throws NoSuchMethodException {
             HandlerMethod handler = mockMethod("annotatedMethod");
             when(request.getAttribute("userId")).thenReturn(null);
+            when(request.getRemoteAddr()).thenReturn("192.168.1.100");
+            when(valueOperations.setIfAbsent(anyString(), eq(0), anyLong(), any(TimeUnit.class)))
+                    .thenReturn(true);
+            when(valueOperations.increment(anyString())).thenReturn(1L);
 
             assertThat(interceptor.preHandle(request, response, handler))
                     .isTrue();
-            verifyNoInteractions(redisTemplate);
+
+            // 验证 Redis Key 使用 IP 而非 "null"
+            verify(valueOperations).setIfAbsent(
+                    contains("ip:192.168.1.100"),
+                    eq(0), anyLong(), any(TimeUnit.class));
         }
 
         @Test

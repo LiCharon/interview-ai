@@ -58,12 +58,12 @@ public class WebMvcConfig implements WebMvcConfigurer {
                         "/error"
                 );
 
-        // 第2层：接口限流（依赖 JWT 设置的 userId）
+        // 第2层：接口限流（已登录用户用 userId，未登录用户用 IP 降级）
         registry.addInterceptor(rateLimitInterceptor)
                 .addPathPatterns("/api/**")
                 .excludePathPatterns(
-                        "/api/user/register",
-                        "/api/user/login",
+                        // 注意：/api/user/login 和 /api/user/register 不再排除，
+                        // 由 @RateLimit 注解按 IP 限流，防止暴力破解
                         "/api/experience/list",
                         "/api/experience/hot",
                         "/api/experience/*",

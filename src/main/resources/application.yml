@@ -47,9 +47,9 @@ deepseek:
   model: deepseek-v4-pro
   timeout: 120000  # 超时时间，单位毫秒（v4-pro 推理模型需更长时间）
 
-# Tesseract OCR 配置
+# Tesseract OCR 配置（路径按环境设置，Windows 下默认值供参考）
 tesseract:
-  path: E:/Tesseract/tesseract.exe
+  path: ${TESSERACT_PATH:E:/Tesseract/tesseract.exe}
   dpi: 300
   threshold: 20
   languages: chi_sim+eng
