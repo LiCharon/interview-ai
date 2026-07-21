@@ -1,25 +1,37 @@
 package com.interviewai.utils;
 
+import com.interviewai.entity.KnowledgeEntry;
+import com.interviewai.mapper.KnowledgeEntryMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
 
+import javax.annotation.PostConstruct;
+import javax.annotation.Resource;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
- * BM25 关键词索引 — 轻量级全文检索
+ * BM25 关键词索引 — 轻量级全文检索，Spring 单例
  * <p>
  * 基于 2-gram 分词 + BM25 公式：
  * score(D,Q) = Σ IDF(qi) × TF(qi,D) × (k1+1) / (TF(qi,D) + k1×(1-b+b×|D|/avgDL))
  * <p>
- * 线程安全，所有写操作同步在 indexLock 上。
+ * 启动时从 DB 加载全量笔记建索引，后续通过 {@link #addOrUpdateDocument} / {@link #removeDocument}
+ * 增量维护，避免每次搜索重建。
+ * <p>
+ * 线程安全：所有写操作同步在 indexLock 上。
  */
 @Slf4j
+@Component
 public class Bm25Index {
 
     // BM25 参数
     private static final double K1 = 1.5;
     private static final double B = 0.75;
+
+    @Resource
+    private KnowledgeEntryMapper knowledgeEntryMapper;
 
     /** 文档存储: entryId → content */
     private final Map<Long, String> documents = new HashMap<>();
@@ -39,52 +51,64 @@ public class Bm25Index {
     private final Object indexLock = new Object();
 
     /**
-     * 添加文档到索引
+     * 启动时从数据库加载全量笔记，构建初始索引
      */
-    public void addDocument(Long entryId, String content) {
-        if (content == null || content.trim().isEmpty()) {
-            return;
-        }
-
-        List<String> tokens = tokenize(content);
-
-        synchronized (indexLock) {
-            // 如果该文档已存在，先从倒排中移除旧的
-            String oldContent = documents.get(entryId);
-            if (oldContent != null) {
-                removeDocumentLocked(entryId, oldContent);
+    @PostConstruct
+    public void init() {
+        try {
+            List<KnowledgeEntry> entries = knowledgeEntryMapper.selectList(null);
+            if (entries.isEmpty()) {
+                log.info("BM25 索引初始化完成: 0 条笔记");
+                return;
             }
-
-            documents.put(entryId, content);
-            totalDocs = documents.size();
-
-            Map<String, Integer> termFreqs = new HashMap<>();
-            for (String token : tokens) {
-                termFreqs.merge(token, 1, Integer::sum);
+            synchronized (indexLock) {
+                for (KnowledgeEntry entry : entries) {
+                    String content = entry.getTitle() + " " +
+                            (entry.getContent() != null ? entry.getContent() : "");
+                    indexDocumentLocked(entry.getId(), content);
+                }
             }
-
-            for (Map.Entry<String, Integer> tf : termFreqs.entrySet()) {
-                String term = tf.getKey();
-                invertedIndex.computeIfAbsent(term, k -> new ConcurrentHashMap<>())
-                        .put(entryId, tf.getValue());
-                docFrequency.merge(term, 1, Integer::sum);
-            }
-
-            // 更新平均文档长度
-            double totalLen = 0;
-            for (String doc : documents.values()) {
-                totalLen += tokenize(doc).size();
-            }
-            avgDocLength = totalDocs > 0 ? totalLen / totalDocs : 0;
+            log.info("BM25 索引初始化完成: {} 条笔记", totalDocs);
+        } catch (Exception e) {
+            log.error("BM25 索引初始化失败，搜索将降级为纯向量检索", e);
         }
     }
 
     /**
-     * 批量添加文档
+     * 添加一篇文档到索引（单条，供测试和外部调用）
+     */
+    public void addDocument(Long entryId, String content) {
+        addOrUpdateDocument(entryId, content);
+    }
+
+    /**
+     * 添加或更新一篇文档到索引（增量接口，供 KnowledgeService 调用）
+     *
+     * @param entryId 笔记 ID
+     * @param content 标题 + 正文（拼接后传入）
+     */
+    public void addOrUpdateDocument(Long entryId, String content) {
+        if (content == null || content.trim().isEmpty()) {
+            return;
+        }
+        synchronized (indexLock) {
+            // 如果已存在，先移除旧的倒排项
+            String oldContent = documents.get(entryId);
+            if (oldContent != null) {
+                removeDocumentLocked(entryId, oldContent);
+            }
+            indexDocumentLocked(entryId, content);
+        }
+    }
+
+    /**
+     * 批量添加文档（仅 init 场景使用，已在锁内调用 indexDocumentLocked）
      */
     public void addDocuments(Map<Long, String> docs) {
-        for (Map.Entry<Long, String> entry : docs.entrySet()) {
-            addDocument(entry.getKey(), entry.getValue());
+        synchronized (indexLock) {
+            for (Map.Entry<Long, String> entry : docs.entrySet()) {
+                indexDocumentLocked(entry.getKey(), entry.getValue());
+            }
         }
     }
 
@@ -97,37 +121,6 @@ public class Bm25Index {
             if (content == null) return;
             removeDocumentLocked(entryId, content);
         }
-    }
-
-    private void removeDocumentLocked(Long entryId, String content) {
-        List<String> tokens = tokenize(content);
-        Map<String, Integer> termFreqs = new HashMap<>();
-        for (String token : tokens) {
-            termFreqs.merge(token, 1, Integer::sum);
-        }
-
-        for (String term : termFreqs.keySet()) {
-            Map<Long, Integer> postings = invertedIndex.get(term);
-            if (postings != null) {
-                postings.remove(entryId);
-                if (postings.isEmpty()) {
-                    invertedIndex.remove(term);
-                    docFrequency.remove(term);
-                }
-            }
-
-            Integer df = docFrequency.get(term);
-            if (df != null) {
-                if (df <= 1) {
-                    docFrequency.remove(term);
-                } else {
-                    docFrequency.put(term, df - 1);
-                }
-            }
-        }
-
-        documents.remove(entryId);
-        totalDocs = documents.size();
     }
 
     /**
@@ -147,9 +140,7 @@ public class Bm25Index {
             return Collections.emptyList();
         }
 
-        // 去重
         Set<String> uniqueTokens = new HashSet<>(queryTokens);
-        // 所有候选文档的得分累加器
         Map<Long, Double> scores = new HashMap<>();
 
         for (String token : uniqueTokens) {
@@ -189,12 +180,72 @@ public class Bm25Index {
         return totalDocs;
     }
 
+    // ==================== 内部索引操作（必须在 indexLock 内调用） ====================
+
+    /** 在锁内执行：将一篇文档加入倒排索引 */
+    private void indexDocumentLocked(Long entryId, String content) {
+        List<String> tokens = tokenize(content);
+        documents.put(entryId, content);
+        totalDocs = documents.size();
+
+        Map<String, Integer> termFreqs = new HashMap<>();
+        for (String token : tokens) {
+            termFreqs.merge(token, 1, Integer::sum);
+        }
+
+        for (Map.Entry<String, Integer> tf : termFreqs.entrySet()) {
+            String term = tf.getKey();
+            invertedIndex.computeIfAbsent(term, k -> new ConcurrentHashMap<>())
+                    .put(entryId, tf.getValue());
+            docFrequency.merge(term, 1, Integer::sum);
+        }
+
+        // 更新平均文档长度
+        double totalLen = 0;
+        for (String doc : documents.values()) {
+            totalLen += tokenize(doc).size();
+        }
+        avgDocLength = totalDocs > 0 ? totalLen / totalDocs : 0;
+    }
+
+    /** 在锁内执行：从倒排索引中移除一篇文档 */
+    private void removeDocumentLocked(Long entryId, String content) {
+        List<String> tokens = tokenize(content);
+        Map<String, Integer> termFreqs = new HashMap<>();
+        for (String token : tokens) {
+            termFreqs.merge(token, 1, Integer::sum);
+        }
+
+        for (String term : termFreqs.keySet()) {
+            Map<Long, Integer> postings = invertedIndex.get(term);
+            if (postings != null) {
+                postings.remove(entryId);
+                if (postings.isEmpty()) {
+                    invertedIndex.remove(term);
+                    docFrequency.remove(term);
+                }
+            }
+
+            Integer df = docFrequency.get(term);
+            if (df != null) {
+                if (df <= 1) {
+                    docFrequency.remove(term);
+                } else {
+                    docFrequency.put(term, df - 1);
+                }
+            }
+        }
+
+        documents.remove(entryId);
+        totalDocs = documents.size();
+    }
+
     // ==================== 2-gram 分词 ====================
 
     /**
      * 针对中文混合英文的 2-gram 分词
      * <p>
-     * 中文字符相邻组成 bigram：“线程安全” → ["线程","程安","安全"]
+     * 中文字符相邻组成 bigram："线程安全" = ["线程","程安","安全"]
      * 连续英文字母/数字按空格切分，作为整体 term
      */
     private List<String> tokenize(String text) {
@@ -208,14 +259,11 @@ public class Bm25Index {
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
 
-            // CJK 必须在 isLetterOrDigit 前判断，因为中文字符也是 Unicode Letter
             if (isCJK(c)) {
-                // 先清空积累的英文/数字
                 if (alphaBuffer.length() > 0) {
                     tokens.add(alphaBuffer.toString().toLowerCase());
                     alphaBuffer.setLength(0);
                 }
-                // 2-gram: 当前字符 + 下一个字符
                 if (i + 1 < text.length() && isCJK(text.charAt(i + 1))) {
                     tokens.add(String.valueOf(c) + text.charAt(i + 1));
                 } else {
@@ -224,7 +272,6 @@ public class Bm25Index {
             } else if (Character.isLetterOrDigit(c)) {
                 alphaBuffer.append(c);
             } else {
-                // 非字母/数字/中文：清空 alpha 缓冲
                 if (alphaBuffer.length() > 0) {
                     tokens.add(alphaBuffer.toString().toLowerCase());
                     alphaBuffer.setLength(0);
@@ -232,7 +279,6 @@ public class Bm25Index {
             }
         }
 
-        // 处理尾部
         if (alphaBuffer.length() > 0) {
             tokens.add(alphaBuffer.toString().toLowerCase());
         }
@@ -241,10 +287,6 @@ public class Bm25Index {
     }
 
     private boolean isCJK(char c) {
-        // CJK Unified Ideographs: U+4E00–U+9FFF
-        // CJK Extension A: U+3400–U+4DBF
-        // CJK Compatibility Ideographs: U+F900–U+FAFF
-        // CJK Extension B: U+20000–U+2A6DF (supplementary, > U+FFFF)
         return (c >= 0x4E00 && c <= 0x9FFF)
                 || (c >= 0x3400 && c <= 0x4DBF)
                 || (c >= 0xF900 && c <= 0xFAFF);

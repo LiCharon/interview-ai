@@ -25,6 +25,8 @@ import java.util.stream.Collectors;
 
 /**
  * 混合检索服务实现 — BM25 + 向量 + Reranker 三阶段管道
+ * <p>
+ * Bm25Index 为 Spring 单例，启动时全量加载，写操作增量更新，不再每次搜索重建。
  */
 @Slf4j
 @Service
@@ -48,6 +50,9 @@ public class HybridSearchServiceImpl implements HybridSearchService {
     @Resource
     private DeepSeekClient deepSeekClient;
 
+    @Resource
+    private Bm25Index bm25Index;
+
     // ==================== 混合检索 ====================
 
     @Override
@@ -61,9 +66,12 @@ public class HybridSearchServiceImpl implements HybridSearchService {
             return Collections.emptyList();
         }
 
-        // Step 2: BM25 关键词召回 (取 2×topK)
-        Bm25Index bm25 = buildBm25Index(allEntries);
-        List<Long> bm25Ids = bm25.search(keyword, topK * 2);
+        // Step 2: BM25 关键词召回 — 全局索引搜索后按用户过滤
+        Set<Long> userEntryIds = allEntries.stream()
+                .map(KnowledgeEntry::getId).collect(Collectors.toSet());
+        List<Long> bm25Ids = bm25Index.search(keyword, topK * 2).stream()
+                .filter(userEntryIds::contains)
+                .collect(Collectors.toList());
 
         // Step 3: 向量语义召回 — 优先从 chunk 表搜（精度更高），无 chunk 则 fallback 到 entry 表
         Set<Long> vectorIds = new LinkedHashSet<>();
@@ -160,12 +168,15 @@ public class HybridSearchServiceImpl implements HybridSearchService {
         boolean empty = allEntries.isEmpty();
         report.put("totalNotes", allEntries.size());
 
-        // 1. BM25
+        // 1. BM25（全局索引 + 按用户过滤）
         long bm25Start = System.currentTimeMillis();
         List<Long> bm25Ids = Collections.emptyList();
         if (!empty) {
-            Bm25Index bm25 = buildBm25Index(allEntries);
-            bm25Ids = bm25.search(keyword, topK);
+            Set<Long> userEntryIds = allEntries.stream()
+                    .map(KnowledgeEntry::getId).collect(Collectors.toSet());
+            bm25Ids = bm25Index.search(keyword, topK).stream()
+                    .filter(userEntryIds::contains)
+                    .collect(Collectors.toList());
         }
         long bm25Time = System.currentTimeMillis() - bm25Start;
         report.put("bm25Results", toIdList(allEntries, bm25Ids));
@@ -210,12 +221,12 @@ public class HybridSearchServiceImpl implements HybridSearchService {
                     "evalGroup", evalGroup);
         }
 
-        // 预加载所有笔记
+        // 预加载该用户所有笔记（用于过滤 BM25 结果 + 向量检索）
         List<KnowledgeEntry> allEntries = knowledgeEntryMapper.selectList(
                 new LambdaQueryWrapper<KnowledgeEntry>()
                         .eq(KnowledgeEntry::getUserId, userId));
-
-        Bm25Index bm25 = buildBm25Index(allEntries);
+        Set<Long> userEntryIds = allEntries.stream()
+                .map(KnowledgeEntry::getId).collect(Collectors.toSet());
         List<KnowledgeEntry> embedCandidates = allEntries.stream()
                 .filter(e -> e.getEmbedding() != null && !e.getEmbedding().isEmpty())
                 .collect(Collectors.toList());
@@ -233,7 +244,9 @@ public class HybridSearchServiceImpl implements HybridSearchService {
             }
 
             // BM25
-            List<Long> bm25Ids = bm25.search(eval.getKeyword(), topK);
+            List<Long> bm25Ids = bm25Index.search(eval.getKeyword(), topK).stream()
+                    .filter(userEntryIds::contains)
+                    .collect(Collectors.toList());
             bm25RecallSum += recallAtK(relevant, bm25Ids);
             bm25MrrSum += mrr(relevant, bm25Ids);
 
@@ -328,20 +341,6 @@ public class HybridSearchServiceImpl implements HybridSearchService {
     }
 
     // ==================== 私有方法 ====================
-
-    /**
-     * 构建 BM25 索引
-     */
-    private Bm25Index buildBm25Index(List<KnowledgeEntry> entries) {
-        Bm25Index bm25 = new Bm25Index();
-        Map<Long, String> docs = new HashMap<>();
-        for (KnowledgeEntry entry : entries) {
-            String content = entry.getTitle() + " " + (entry.getContent() != null ? entry.getContent() : "");
-            docs.put(entry.getId(), content);
-        }
-        bm25.addDocuments(docs);
-        return bm25;
-    }
 
     /**
      * 根据 ID 列表构建简要结果（仅 id + title）

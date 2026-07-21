@@ -14,6 +14,7 @@ import com.interviewai.mapper.KnowledgeEntryMapper;
 import com.interviewai.service.AiService;
 import com.interviewai.service.EmbeddingService;
 import com.interviewai.service.KnowledgeService;
+import com.interviewai.utils.Bm25Index;
 import com.interviewai.vo.KnowledgeVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -39,6 +40,9 @@ public class KnowledgeServiceImpl implements KnowledgeService {
 
     @Resource
     private EmbeddingService embeddingService;
+
+    @Resource
+    private Bm25Index bm25Index;
 
     @Override
     public PageResult<KnowledgeVO> list(Long userId, String category, String keyword, int page, int size) {
@@ -99,6 +103,10 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         knowledgeEntryMapper.insert(entry);
         log.info("知识库笔记创建成功: id={}, title={}", entry.getId(), entry.getTitle());
 
+        // 增量更新 BM25 索引（免重建）
+        bm25Index.addOrUpdateDocument(entry.getId(),
+                entry.getTitle() + " " + entry.getContent());
+
         // 异步生成 embedding（不阻塞创建响应）
         embeddingService.generateAndSave(entry);
 
@@ -138,7 +146,11 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         knowledgeEntryMapper.updateById(entry);
         log.info("知识库笔记更新成功: id={}", entry.getId());
 
-        // 如果内容变了，重新生成 embedding
+        // 如果标题或内容变了，增量更新 BM25 索引 + 重新生成 embedding
+        if (request.getTitle() != null || request.getContent() != null) {
+            bm25Index.addOrUpdateDocument(entry.getId(),
+                    entry.getTitle() + " " + entry.getContent());
+        }
         if (request.getContent() != null) {
             embeddingService.generateAndSave(entry);
         }
@@ -156,6 +168,7 @@ public class KnowledgeServiceImpl implements KnowledgeService {
             throw new BusinessException(ResultCode.KNOWLEDGE_NOT_BELONG);
         }
         knowledgeEntryMapper.deleteById(id);
+        bm25Index.removeDocument(id);
         log.info("知识库笔记删除成功: id={}", id);
     }
 
