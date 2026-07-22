@@ -74,7 +74,7 @@ public class HybridSearchServiceImpl implements HybridSearchService {
                 .filter(userEntryIds::contains)
                 .collect(Collectors.toList());
 
-        // Step 3: 向量语义召回 — 优先从 chunk 表搜（精度更高），无 chunk 则 fallback 到 entry 表
+        // Step 3: 向量语义召回 — chunk 级 + entry 级合并，不遗漏任何有 embedding 的笔记
         Set<Long> vectorIds = new LinkedHashSet<>();
         List<KnowledgeChunk> allChunks = knowledgeChunkMapper.selectList(
                 new LambdaQueryWrapper<KnowledgeChunk>()
@@ -83,36 +83,47 @@ public class HybridSearchServiceImpl implements HybridSearchService {
                         .isNotNull(KnowledgeChunk::getEmbedding)
                         .ne(KnowledgeChunk::getEmbedding, ""));
 
-        if (!allChunks.isEmpty()) {
-            // Chunk 级向量搜索：query embedding vs 所有 chunk embedding
-            float[] queryEmbedding = embeddingService.embed(keyword);
-            Map<Long, Double> entryBestScore = new HashMap<>(); // entry_id → 最高分
+        float[] queryEmbedding = embeddingService.embed(keyword);
+        Map<Long, Double> entryBestScore = new HashMap<>();
 
-            for (KnowledgeChunk chunk : allChunks) {
-                float[] chunkEmb = embeddingService.parseEmbedding(chunk.getEmbedding());
-                if (chunkEmb == null) continue;
-                double score = embeddingService.cosineSimilarity(queryEmbedding, chunkEmb);
-                double current = entryBestScore.getOrDefault(chunk.getEntryId(), -1.0);
-                if (score > current) {
-                    entryBestScore.put(chunk.getEntryId(), score);
-                }
+        // 路 1: 子块向量搜索（只搜 CHILD，小粒度匹配更精准）
+        // entryBestParentId 记录每个 entry 最优子块所属的父块 ID，用于返回父块完整上下文
+        Map<Long, Long> entryBestParentId = new HashMap<>();
+        Map<Long, String> parentContentMap = new HashMap<>();
+        for (KnowledgeChunk chunk : allChunks) {
+            if ("PARENT".equals(chunk.getChunkType())) {
+                parentContentMap.put(chunk.getId(), chunk.getContent());
+                continue;
             }
-
-            // 按分数降序，取 2×topK
-            vectorIds = entryBestScore.entrySet().stream()
-                    .sorted(Map.Entry.<Long, Double>comparingByValue().reversed())
-                    .limit(topK * 2L)
-                    .map(Map.Entry::getKey)
-                    .collect(Collectors.toCollection(LinkedHashSet::new));
-        } else {
-            // Fallback: entry 级语义搜索（无 chunk 时兼容旧逻辑）
-            List<KnowledgeEntry> embedCandidates = allEntries.stream()
-                    .filter(e -> e.getEmbedding() != null && !e.getEmbedding().isEmpty())
-                    .collect(Collectors.toList());
-            List<KnowledgeVO> vectorResults = embeddingService.semanticSearch(keyword, embedCandidates, topK * 2);
-            vectorIds = vectorResults.stream().map(KnowledgeVO::getId)
-                    .collect(Collectors.toCollection(LinkedHashSet::new));
+            if (!"CHILD".equals(chunk.getChunkType())) continue;
+            float[] chunkEmb = embeddingService.parseEmbedding(chunk.getEmbedding());
+            if (chunkEmb == null) continue;
+            double score = embeddingService.cosineSimilarity(queryEmbedding, chunkEmb);
+            double current = entryBestScore.getOrDefault(chunk.getEntryId(), -1.0);
+            if (score > current) {
+                entryBestScore.put(chunk.getEntryId(), score);
+                entryBestParentId.put(chunk.getEntryId(), chunk.getParentId());
+            }
         }
+
+        // 路 2: entry 级向量搜索（补充没有 chunk 但有 embedding 的笔记）
+        List<KnowledgeEntry> embedCandidates = allEntries.stream()
+                .filter(e -> e.getEmbedding() != null && !e.getEmbedding().isEmpty())
+                .collect(Collectors.toList());
+        for (KnowledgeEntry entry : embedCandidates) {
+            if (entryBestScore.containsKey(entry.getId())) continue;
+            float[] entryEmb = embeddingService.parseEmbedding(entry.getEmbedding());
+            if (entryEmb == null) continue;
+            double score = embeddingService.cosineSimilarity(queryEmbedding, entryEmb);
+            entryBestScore.put(entry.getId(), score);
+        }
+
+        // 按分数降序，取 2×topK
+        vectorIds = entryBestScore.entrySet().stream()
+                .sorted(Map.Entry.<Long, Double>comparingByValue().reversed())
+                .limit(topK * 2L)
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
 
         // Step 4: 合并去重
         Set<Long> mergedIds = new LinkedHashSet<>(bm25Ids);
@@ -122,9 +133,16 @@ public class HybridSearchServiceImpl implements HybridSearchService {
             return Collections.emptyList();
         }
 
-        // Step 5: Reranker 精排
+        // Step 5: Reranker 精排（向量召回的 entry 优先用父块完整段落，而非整篇全文）
         Map<Long, String> candidateDocs = new LinkedHashMap<>();
         for (Long id : mergedIds) {
+            // 向量召回的 entry：用父块内容（完整段落上下文）
+            Long parentId = entryBestParentId.get(id);
+            if (parentId != null && parentContentMap.containsKey(parentId)) {
+                candidateDocs.put(id, parentContentMap.get(parentId));
+                continue;
+            }
+            // BM25 召回或无父块的 entry：用整篇内容
             for (KnowledgeEntry entry : allEntries) {
                 if (entry.getId().equals(id)) {
                     candidateDocs.put(id, entry.getContent() != null ? entry.getContent() : "");
@@ -453,6 +471,15 @@ public class HybridSearchServiceImpl implements HybridSearchService {
                         .isNotNull(KnowledgeChunk::getEmbedding)
                         .ne(KnowledgeChunk::getEmbedding, ""));
 
+        // 预加载父块内容映射：entryId → 父块内容列表（用于返回完整段落上下文）
+        Map<Long, List<String>> entryParentContents = new HashMap<>();
+        for (KnowledgeChunk chunk : allChunks) {
+            if ("PARENT".equals(chunk.getChunkType()) && chunk.getContent() != null) {
+                entryParentContents.computeIfAbsent(chunk.getEntryId(), k -> new ArrayList<>())
+                        .add(chunk.getContent());
+            }
+        }
+
         // 初始化 RAGAS 引擎
         RagasMetrics ragas = new RagasMetrics(deepSeekClient, embeddingService);
 
@@ -469,35 +496,41 @@ public class HybridSearchServiceImpl implements HybridSearchService {
             // BM25 召回
             List<Long> bm25Ids = bm25Index.search(eval.getQuery(), topK).stream()
                     .filter(userEntryIds::contains).collect(Collectors.toList());
-            List<String> bm25Contexts = idsToContents(bm25Ids, entryMap);
+            List<String> bm25Contexts = idsToContents(bm25Ids, entryMap, entryParentContents);
 
             // 向量召回
             List<Long> vecIds = vectorSearch(eval.getQuery(), embedCandidates,
                     allChunks, topK);
-            List<String> vecContexts = idsToContents(vecIds, entryMap);
+            List<String> vecContexts = idsToContents(vecIds, entryMap, entryParentContents);
 
-            // 混合召回
+            // 混合召回（轮询交错合并 BM25 + Vector，确保两路召回都有机会进入 topK）
+            Set<Long> hybMergeIds = new LinkedHashSet<>();
+            int maxLen = Math.max(bm25Ids.size(), vecIds.size());
+            for (int i = 0; i < maxLen && hybMergeIds.size() < topK; i++) {
+                if (i < bm25Ids.size()) hybMergeIds.add(bm25Ids.get(i));
+                if (i < vecIds.size()) hybMergeIds.add(vecIds.get(i));
+            }
+            List<Long> hybIds = new ArrayList<>(hybMergeIds);
+
+            // AI 回答（用完整 Hybrid+Reranker 生成，确保答案质量）
             List<KnowledgeVO> hybResults = hybridSearch(eval.getQuery(), userId, topK);
-            List<Long> hybIds = hybResults.stream().map(KnowledgeVO::getId)
-                    .collect(Collectors.toList());
-            List<String> hybContexts = hybResults.stream()
+            List<String> hybAnswerContexts = hybResults.stream()
                     .map(v -> v.getContent() != null ? v.getContent() : "")
                     .collect(Collectors.toList());
 
-            // AI 回答（可选，费时）
-            String bm25Answer = null, vecAnswer = null, hybAnswer = null;
+            // AI 回答（基于 Reranker 精排后的上下文）
+            String ragAnswer = null;
             if (generateAnswers) {
-                bm25Answer = generateRagAnswer(eval.getQuery(), bm25Contexts, entryMap, bm25Ids);
-                vecAnswer = generateRagAnswer(eval.getQuery(), vecContexts, entryMap, vecIds);
-                hybAnswer = generateRagAnswer(eval.getQuery(), hybContexts, entryMap, hybIds);
+                ragAnswer = generateRagAnswer(eval.getQuery(), hybAnswerContexts, entryMap, hybIds);
             }
 
-            // 四维评估
-            bm25Acc.add(ragas.evaluate(eval.getQuery(), bm25Answer, bm25Contexts,
+            // BM25/Vector: 只评估检索维度（CP/CR）
+            bm25Acc.add(ragas.evaluate(eval.getQuery(), null, bm25Contexts,
                     bm25Ids, relevant, topK));
-            vecAcc.add(ragas.evaluate(eval.getQuery(), vecAnswer, vecContexts,
+            vecAcc.add(ragas.evaluate(eval.getQuery(), null, vecContexts,
                     vecIds, relevant, topK));
-            hybAcc.add(ragas.evaluate(eval.getQuery(), hybAnswer, hybContexts,
+            // Hybrid: CP/CR 用合并池（BM25∪Vector 直接合并），Faithfulness/AR 用 Reranker 精排上下文
+            hybAcc.add(ragas.evaluate(eval.getQuery(), ragAnswer, hybAnswerContexts,
                     hybIds, relevant, topK));
             count++;
         }
@@ -525,41 +558,57 @@ public class HybridSearchServiceImpl implements HybridSearchService {
 
     // ==================== RAGAS 辅助方法 ====================
 
-    /** ID 列表转文档内容列表 */
-    private List<String> idsToContents(List<Long> ids, Map<Long, KnowledgeEntry> entryMap) {
+    /** ID 列表转文档内容列表（有父块时用父块完整段落，无父块则用 entry 全文） */
+    private List<String> idsToContents(List<Long> ids, Map<Long, KnowledgeEntry> entryMap,
+                                        Map<Long, List<String>> entryParentContents) {
         return ids.stream()
-                .map(entryMap::get)
-                .filter(Objects::nonNull)
-                .map(e -> e.getContent() != null ? e.getContent() : "")
+                .map(id -> {
+                    List<String> parents = entryParentContents != null ? entryParentContents.get(id) : null;
+                    if (parents != null && !parents.isEmpty()) {
+                        // 有父块 → 返回所有父块内容（完整段落上下文）
+                        return String.join("\n\n", parents);
+                    }
+                    KnowledgeEntry entry = entryMap.get(id);
+                    return entry != null && entry.getContent() != null ? entry.getContent() : "";
+                })
                 .collect(Collectors.toList());
     }
 
-    /** 向量召回（复用逻辑，不重复查 embedding） */
+    /** ID 列表转文档内容列表（保留旧签名，兼容无父块的调用） */
+    private List<String> idsToContents(List<Long> ids, Map<Long, KnowledgeEntry> entryMap) {
+        return idsToContents(ids, entryMap, null);
+    }
+
+    /** 向量召回（子块向量匹配 + entry 级兜底，不遗漏任何有 embedding 的笔记） */
     private List<Long> vectorSearch(String keyword, List<KnowledgeEntry> embedCandidates,
                                      List<KnowledgeChunk> allChunks, int topK) {
-        Set<Long> vectorIds = new LinkedHashSet<>();
-        if (!allChunks.isEmpty()) {
-            float[] queryEmb = embeddingService.embed(keyword);
-            Map<Long, Double> entryBestScore = new HashMap<>();
-            for (KnowledgeChunk chunk : allChunks) {
-                float[] chunkEmb = embeddingService.parseEmbedding(chunk.getEmbedding());
-                if (chunkEmb == null) continue;
-                double score = embeddingService.cosineSimilarity(queryEmb, chunkEmb);
-                double current = entryBestScore.getOrDefault(chunk.getEntryId(), -1.0);
-                if (score > current) entryBestScore.put(chunk.getEntryId(), score);
-            }
-            vectorIds = entryBestScore.entrySet().stream()
-                    .sorted(Map.Entry.<Long, Double>comparingByValue().reversed())
-                    .limit(topK)
-                    .map(Map.Entry::getKey)
-                    .collect(Collectors.toCollection(LinkedHashSet::new));
-        } else {
-            List<KnowledgeVO> vecResults = embeddingService.semanticSearch(
-                    keyword, embedCandidates, topK);
-            vectorIds = vecResults.stream().map(KnowledgeVO::getId)
-                    .collect(Collectors.toCollection(LinkedHashSet::new));
+        float[] queryEmb = embeddingService.embed(keyword);
+        Map<Long, Double> entryBestScore = new HashMap<>();
+
+        // 路 1: 子块向量搜索（只搜 CHILD，小粒度匹配更精准）
+        for (KnowledgeChunk chunk : allChunks) {
+            if (!"CHILD".equals(chunk.getChunkType())) continue;
+            float[] chunkEmb = embeddingService.parseEmbedding(chunk.getEmbedding());
+            if (chunkEmb == null) continue;
+            double score = embeddingService.cosineSimilarity(queryEmb, chunkEmb);
+            double current = entryBestScore.getOrDefault(chunk.getEntryId(), -1.0);
+            if (score > current) entryBestScore.put(chunk.getEntryId(), score);
         }
-        return new ArrayList<>(vectorIds);
+
+        // 路 2: entry 级向量搜索（补充没有 chunk 但有 embedding 的笔记）
+        for (KnowledgeEntry entry : embedCandidates) {
+            if (entryBestScore.containsKey(entry.getId())) continue; // chunk 路已有，跳过
+            float[] entryEmb = embeddingService.parseEmbedding(entry.getEmbedding());
+            if (entryEmb == null) continue;
+            double score = embeddingService.cosineSimilarity(queryEmb, entryEmb);
+            entryBestScore.put(entry.getId(), score);
+        }
+
+        return entryBestScore.entrySet().stream()
+                .sorted(Map.Entry.<Long, Double>comparingByValue().reversed())
+                .limit(topK)
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toList());
     }
 
     /** 生成 RAG 回答（基于检索到的上下文） */

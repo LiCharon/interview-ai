@@ -353,10 +353,16 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         List<KnowledgeEntry> entries = knowledgeEntryMapper.selectList(wrapper);
         int count = 0;
         for (KnowledgeEntry entry : entries) {
-            embeddingService.generateAndSave(entry);
-            count++;
+            try {
+                // 使用同步方法，确保 embedding 写入 DB 后再继续
+                // generateAndSave() 是 @Async 的，不等待会导致 repair 返回时 embedding 还没写进去
+                embeddingService.generateAndSaveSync(entry);
+                count++;
+            } catch (Exception e) {
+                log.error("修复 embedding 失败: entryId={}", entry.getId(), e);
+            }
         }
-        log.info("修复 embedding: 共 {} 条笔记需要处理", count);
+        log.info("修复 embedding: 共 {} 条笔记需要处理，成功 {}", entries.size(), count);
         return count;
     }
 

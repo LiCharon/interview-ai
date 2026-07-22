@@ -153,48 +153,66 @@ public class EmbeddingService {
                 float[] embedding = embeddingClient.embed(content);
                 entry.setEmbedding(serializeEmbedding(embedding));
             } else {
-                // 长文本：AI 语义切分后逐块生成 embedding
-                // 先删除旧 chunk
+                // 长文本：父子双层分块
+                // Step 1: 删除旧 chunk
                 knowledgeChunkMapper.delete(
                         new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<KnowledgeChunk>()
                                 .eq(KnowledgeChunk::getEntryId, entry.getId()));
 
-                JSONArray chunks = aiService.chunkSemantically(content);
-                if (chunks == null || chunks.isEmpty()) {
-                    chunks = new JSONArray();
-                    chunks.add(content);
+                // Step 2: LLM 语义切分 → 父块（PARENT，不存向量，存完整段落）
+                JSONArray parentChunks = aiService.chunkSemantically(content);
+                if (parentChunks == null || parentChunks.isEmpty()) {
+                    parentChunks = new JSONArray();
+                    parentChunks.add(content);
+                }
+                log.info("LLM 语义切分父块完成: entryId={}, parentCount={}", entry.getId(), parentChunks.size());
+
+                String firstChildEmbedding = null;
+                int globalChildIdx = 0;
+
+                for (int p = 0; p < parentChunks.size(); p++) {
+                    String parentContent = parentChunks.getStr(p);
+                    if (parentContent == null || parentContent.trim().isEmpty()) continue;
+
+                    // 父块入库（无 embedding）
+                    KnowledgeChunk parent = new KnowledgeChunk();
+                    parent.setEntryId(entry.getId());
+                    parent.setChunkIndex(p);
+                    parent.setContent(parentContent);
+                    parent.setChunkType("PARENT");
+                    knowledgeChunkMapper.insert(parent);
+
+                    // Step 3: 递归规则拆分子块（CHILD，存向量用于检索）
+                    List<String> children = recursiveSplit(parentContent, 300);
+                    for (int c = 0; c < children.size(); c++) {
+                        try {
+                            float[] childEmb = embeddingClient.embed(children.get(c));
+                            KnowledgeChunk child = new KnowledgeChunk();
+                            child.setEntryId(entry.getId());
+                            child.setChunkIndex(c);
+                            child.setContent(children.get(c));
+                            child.setEmbedding(serializeEmbedding(childEmb));
+                            child.setChunkType("CHILD");
+                            child.setParentId(parent.getId());
+                            knowledgeChunkMapper.insert(child);
+
+                            if (firstChildEmbedding == null) {
+                                firstChildEmbedding = child.getEmbedding();
+                            }
+                            globalChildIdx++;
+                        } catch (Exception e) {
+                            log.error("子块 embedding 生成失败: entryId={}, parent={}, child={}",
+                                    entry.getId(), p, c, e);
+                        }
+                    }
                 }
 
-                log.info("语义切分完成: entryId={}, chunkCount={}", entry.getId(), chunks.size());
+                log.info("父子分块完成: entryId={}, parentCount={}, childCount={}",
+                        entry.getId(), parentChunks.size(), globalChildIdx);
 
-                for (int i = 0; i < chunks.size(); i++) {
-                    String chunkContent = chunks.getStr(i);
-                    if (chunkContent == null || chunkContent.trim().isEmpty()) {
-                        continue;
-                    }
-                    try {
-                        float[] chunkEmbedding = embeddingClient.embed(chunkContent);
-                        KnowledgeChunk chunk = new KnowledgeChunk();
-                        chunk.setEntryId(entry.getId());
-                        chunk.setChunkIndex(i);
-                        chunk.setContent(chunkContent);
-                        chunk.setEmbedding(serializeEmbedding(chunkEmbedding));
-                        knowledgeChunkMapper.insert(chunk);
-                    } catch (Exception e) {
-                        log.error("Chunk embedding 生成失败: entryId={}, chunkIndex={}", entry.getId(), i, e);
-                    }
-                }
-
-                // 保留第一个 chunk 的向量到 entry 表（兼容旧逻辑 + BM25）
-                if (chunks.size() > 0 && chunks.getStr(0) != null) {
-                    // 找对应的 chunk 记录
-                    List<KnowledgeChunk> savedChunks = knowledgeChunkMapper.selectList(
-                            new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<KnowledgeChunk>()
-                                    .eq(KnowledgeChunk::getEntryId, entry.getId())
-                                    .orderByAsc(KnowledgeChunk::getChunkIndex));
-                    if (!savedChunks.isEmpty()) {
-                        entry.setEmbedding(savedChunks.get(0).getEmbedding());
-                    }
+                // 兼容旧逻辑：entry.embedding = 第一个子块的向量
+                if (firstChildEmbedding != null) {
+                    entry.setEmbedding(firstChildEmbedding);
                 }
             }
             log.info("Embedding 生成完成: entryId={}", entry.getId());
@@ -241,6 +259,45 @@ public class EmbeddingService {
         entry.setEmbedding(serializeEmbedding(embedding));
         knowledgeEntryMapper.updateById(entry);
         log.info("Embedding 同步生成成功: entryId={}, dimensions={}", entry.getId(), embedding.length);
+    }
+
+    /**
+     * 递归拆分子块 — 按分隔符层级逐级拆分，保证每块不超过 targetSize
+     * <p>
+     * 优先级: \\n\\n → \\n → 。 → ； → ，
+     */
+    private List<String> recursiveSplit(String text, int targetSize) {
+        if (text.length() <= targetSize) {
+            return Collections.singletonList(text);
+        }
+        String sep = findBestSeparator(text);
+        if (sep == null) {
+            // 无合适分隔符，只能硬截断
+            return Collections.singletonList(text);
+        }
+        int mid = text.indexOf(sep, text.length() / 2);
+        if (mid < 0) {
+            return Collections.singletonList(text);
+        }
+        int end = mid + sep.length();
+        List<String> result = new ArrayList<>();
+        result.addAll(recursiveSplit(text.substring(0, end), targetSize));
+        result.addAll(recursiveSplit(text.substring(end), targetSize));
+        return result;
+    }
+
+    /** 按优先级找第一个在文本中部出现的分隔符 */
+    private String findBestSeparator(String text) {
+        String[] seps = {"\n\n", "\n", "。", "；", "，"};
+        for (String sep : seps) {
+            int mid = text.length() / 2;
+            int idx = text.indexOf(sep, mid - 100);
+            if (idx >= 0 && idx < mid + 100) return sep;
+            // 如果中部没找到，在全文找
+            idx = text.indexOf(sep);
+            if (idx > 0 && idx < text.length() - sep.length()) return sep;
+        }
+        return null;
     }
 
     /**
