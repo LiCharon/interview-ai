@@ -426,6 +426,8 @@ public class DeepSeekClient {
             case "autoTag":                 return "AUTO_TAG";
             case "summarize":               return "SUMMARIZE";
             case "extractClaims":
+            case "extractClaimsSingle":
+            case "extractClaimsBatch":
             case "verifyClaim":
             case "generateReverseQuestions":return "RAGAS_EVAL";
             case "analyzeWeakTopics":       return "WEAK_TOPICS";
