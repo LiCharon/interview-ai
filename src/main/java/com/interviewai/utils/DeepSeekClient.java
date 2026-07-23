@@ -8,17 +8,22 @@ import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.interviewai.common.BusinessException;
 import com.interviewai.common.ResultCode;
+import com.interviewai.entity.ApiUsageLog;
+import com.interviewai.mapper.ApiUsageLogMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import javax.annotation.Resource;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /**
@@ -43,6 +48,9 @@ public class DeepSeekClient {
 
     @Value("${deepseek.timeout:60000}")
     private int timeout;
+
+    @Resource
+    private ApiUsageLogMapper apiUsageLogMapper;
 
     /**
      * 发送消息到 DeepSeek，要求返回 JSON 格式
@@ -115,6 +123,9 @@ public class DeepSeekClient {
                     .getJSONObject("message")
                     .getStr("content");
 
+            // 解析 token 用量（DeepSeek 兼容 OpenAI 的 usage 格式）
+            logUsage(jsonResponse);
+
             log.info("DeepSeek API 调用成功: responseLength={}", content != null ? content.length() : 0);
             return content;
 
@@ -148,6 +159,10 @@ public class DeepSeekClient {
         Map<String, Object> body = new HashMap<>();
         body.put("model", model);
         body.put("stream", true);  // 开启流式
+        // 请求 API 在流式最后一个 chunk 中返回 usage（OpenAI 兼容格式）
+        Map<String, Object> streamOptions = new HashMap<>();
+        streamOptions.put("include_usage", true);
+        body.put("stream_options", streamOptions);
 
         JSONArray messages = new JSONArray();
         JSONObject systemMsg = new JSONObject();
@@ -186,6 +201,7 @@ public class DeepSeekClient {
             try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(response.bodyStream(), StandardCharsets.UTF_8))) {
                 String line;
+                String lastChunkJson = null;  // 保存最后一个有 usage 的 chunk
                 while ((line = reader.readLine()) != null) {
                     // SSE 格式：每行以 "data: " 开头，空行表示一个事件结束
                     if (line.startsWith("data: ")) {
@@ -198,6 +214,7 @@ public class DeepSeekClient {
                         }
 
                         try {
+                            lastChunkJson = data;  // 保存以备后续提取 usage
                             JSONObject chunk = JSONUtil.parseObj(data);
                             JSONArray choices = chunk.getJSONArray("choices");
                             if (choices != null && !choices.isEmpty()) {
@@ -215,6 +232,16 @@ public class DeepSeekClient {
                             // 个别 chunk 解析失败不影响整体（可能是非标准字段）
                             log.debug("SSE chunk 解析跳过: {}", data);
                         }
+                    }
+                }
+
+                // 流结束后从最后一个 chunk 提取 usage（启用了 stream_options.include_usage）
+                if (lastChunkJson != null) {
+                    try {
+                        JSONObject lastChunk = JSONUtil.parseObj(lastChunkJson);
+                        logUsage(lastChunk);
+                    } catch (Exception e) {
+                        log.debug("流式 usage 提取失败（可能 API 不支持 stream_options）", e);
                     }
                 }
             }
@@ -281,6 +308,9 @@ public class DeepSeekClient {
             String finishReason = choices.getJSONObject(0).getStr("finish_reason");
             String content = message.getStr("content");
 
+            // 解析 token 用量
+            logUsage(jsonResponse);
+
             // 解析 tool_calls
             List<ToolCall> toolCalls = new ArrayList<>();
             JSONArray rawToolCalls = message.getJSONArray("tool_calls");
@@ -308,6 +338,99 @@ public class DeepSeekClient {
         } catch (Exception e) {
             log.error("DeepSeek chatWithTools 调用异常", e);
             throw new BusinessException(ResultCode.AI_TIMEOUT, "AI服务调用超时或网络异常");
+        }
+    }
+
+    // ========== Token 用量记录 ==========
+
+    /**
+     * 从 API 响应 JSON 中提取 usage，自动检测调用方，异步写日志
+     */
+    private void logUsage(JSONObject jsonResponse) {
+        // ⚠️ 必须在异步之前获取调用栈，因为 CompletableFuture 在线程池中执行
+        String caller = detectCaller();
+        String purpose = resolvePurpose(caller);
+
+        CompletableFuture.runAsync(() -> {
+            try {
+                JSONObject usage = jsonResponse.getJSONObject("usage");
+                if (usage == null) return;
+
+                int promptTokens = usage.getInt("prompt_tokens", 0).intValue();
+                int completionTokens = usage.getInt("completion_tokens", 0).intValue();
+                if (promptTokens == 0 && completionTokens == 0) return;
+
+                ApiUsageLog log = new ApiUsageLog();
+                log.setCaller(caller);
+                log.setPurpose(purpose);
+                log.setModel(model);
+                log.setPromptTokens(promptTokens);
+                log.setCompletionTokens(completionTokens);
+                log.setTotalTokens(promptTokens + completionTokens);
+                log.setCreatedAt(LocalDateTime.now());
+
+                apiUsageLogMapper.insert(log);
+            } catch (Exception e) {
+                // 用量记录失败不影响主流程
+                log.debug("Token 用量记录失败", e);
+            }
+        });
+    }
+
+    /**
+     * 从调用栈自动检测是哪个类的方法调用了 DeepSeekClient
+     * <p>
+     * 跳过 DeepSeekClient 自身和 JDK 代理层，找到第一个业务调用方
+     */
+    private String detectCaller() {
+        StackTraceElement[] stack = Thread.currentThread().getStackTrace();
+        for (int i = 2; i < stack.length; i++) {
+            String className = stack[i].getClassName();
+            // 跳过 DeepSeekClient 自身和 JDK/Spring 代理
+            if (className.startsWith("com.interviewai.utils.DeepSeekClient")
+                    || className.startsWith("java.")
+                    || className.startsWith("jdk.")
+                    || className.contains("$$")) {
+                continue;
+            }
+            return className.substring(className.lastIndexOf('.') + 1)
+                    + "." + stack[i].getMethodName();
+        }
+        return "Unknown";
+    }
+
+    /**
+     * 根据调用方法名映射到用途枚举
+     */
+    private String resolvePurpose(String caller) {
+        String method = caller.substring(caller.lastIndexOf('.') + 1);
+        switch (method) {
+            case "generateQuestions":       return "QUESTION_GEN";
+            case "scoreAnswer":
+            case "scoreAnswerStream":       return "ANSWER_SCORE";
+            case "scoreFollowUp":
+            case "scoreFollowUpStream":     return "FOLLOWUP_SCORE";
+            case "generateReport":
+            case "generateReportStream":    return "REPORT_GEN";
+            case "runOrchestrator":
+            case "runInterviewer":
+            case "runEvaluator":
+            case "agentChat":              return "AGENT_LOOP";
+            case "generateRagAnswer":
+            case "ragSearchSummary":
+            case "hybridSearchAndAnswerStream": return "RAG_SEARCH";
+            case "analyzeResume":           return "RESUME_ANALYZE";
+            case "generateJd":              return "JD_GEN";
+            case "searchExperiences":       return "EXP_SEARCH";
+            case "chunkSemantically":       return "CHUNK";
+            case "autoTag":                 return "AUTO_TAG";
+            case "summarize":               return "SUMMARIZE";
+            case "extractClaims":
+            case "verifyClaim":
+            case "generateReverseQuestions":return "RAGAS_EVAL";
+            case "analyzeWeakTopics":       return "WEAK_TOPICS";
+            case "discoverRelated":         return "DISCOVER";
+            default:                        return "UNKNOWN";
         }
     }
 
