@@ -483,11 +483,10 @@ public class HybridSearchServiceImpl implements HybridSearchService {
         // 初始化 RAGAS 引擎
         RagasMetrics ragas = new RagasMetrics(deepSeekClient, embeddingService);
 
-        // 三路指标累加
-        MetricsAcc bm25Acc = new MetricsAcc();
-        MetricsAcc vecAcc = new MetricsAcc();
-        MetricsAcc hybAcc = new MetricsAcc();
-        int count = 0;
+        // ========== 第一轮：生成所有 AI 回答（收集后批量预加载声明） ==========
+        // 存储每轮的评估数据：query, bm25Ids/Contexts, vecIds/Contexts, hybIds/Contexts, relevant, ragAnswer
+        List<Object[]> evalRounds = new ArrayList<>();
+        List<String> allRagAnswers = new ArrayList<>();
 
         for (SearchEval eval : evalList) {
             Set<Long> relevant = parseRelevantIds(eval.getRelevantIds());
@@ -503,7 +502,7 @@ public class HybridSearchServiceImpl implements HybridSearchService {
                     allChunks, topK);
             List<String> vecContexts = idsToContents(vecIds, entryMap, entryParentContents);
 
-            // 混合召回（轮询交错合并 BM25 + Vector，确保两路召回都有机会进入 topK）
+            // 混合召回
             Set<Long> hybMergeIds = new LinkedHashSet<>();
             int maxLen = Math.max(bm25Ids.size(), vecIds.size());
             for (int i = 0; i < maxLen && hybMergeIds.size() < topK; i++) {
@@ -512,28 +511,58 @@ public class HybridSearchServiceImpl implements HybridSearchService {
             }
             List<Long> hybIds = new ArrayList<>(hybMergeIds);
 
-            // AI 回答（用完整 Hybrid+Reranker 生成，确保答案质量）
+            // AI 回答
             List<KnowledgeVO> hybResults = hybridSearch(eval.getQuery(), userId, topK);
             List<String> hybAnswerContexts = hybResults.stream()
                     .map(v -> v.getContent() != null ? v.getContent() : "")
                     .collect(Collectors.toList());
-
-            // AI 回答（基于 Reranker 精排后的上下文）
             String ragAnswer = null;
             if (generateAnswers) {
                 ragAnswer = generateRagAnswer(eval.getQuery(), hybAnswerContexts, entryMap, hybIds);
             }
 
+            evalRounds.add(new Object[]{eval.getQuery(), bm25Ids, bm25Contexts,
+                    vecIds, vecContexts, hybIds, hybAnswerContexts, relevant, ragAnswer});
+            if (ragAnswer != null) {
+                allRagAnswers.add(ragAnswer);
+            }
+        }
+
+        // 优化3: 批量预加载声明 — N 次 LLM 提取合并为 1 次
+        if (!allRagAnswers.isEmpty()) {
+            ragas.preloadClaims(allRagAnswers);
+        }
+
+        // ========== 第二轮：评估（声明从缓存读取） ==========
+        MetricsAcc bm25Acc = new MetricsAcc();
+        MetricsAcc vecAcc = new MetricsAcc();
+        MetricsAcc hybAcc = new MetricsAcc();
+        int count = 0;
+
+        for (Object[] round : evalRounds) {
+            String query = (String) round[0];
+            List<Long> bm25Ids = castLongList(round[1]);
+            List<String> bm25Contexts = castStringList(round[2]);
+            List<Long> vecIds = castLongList(round[3]);
+            List<String> vecContexts = castStringList(round[4]);
+            List<Long> hybIds = castLongList(round[5]);
+            List<String> hybAnswerContexts = castStringList(round[6]);
+            Set<Long> relevant = (Set<Long>) round[7];
+            String ragAnswer = (String) round[8];
+
             // BM25/Vector: 只评估检索维度（CP/CR）
-            bm25Acc.add(ragas.evaluate(eval.getQuery(), null, bm25Contexts,
+            bm25Acc.add(ragas.evaluate(query, null, bm25Contexts,
                     bm25Ids, relevant, topK));
-            vecAcc.add(ragas.evaluate(eval.getQuery(), null, vecContexts,
+            vecAcc.add(ragas.evaluate(query, null, vecContexts,
                     vecIds, relevant, topK));
-            // Hybrid: CP/CR 用合并池（BM25∪Vector 直接合并），Faithfulness/AR 用 Reranker 精排上下文
-            hybAcc.add(ragas.evaluate(eval.getQuery(), ragAnswer, hybAnswerContexts,
+            // Hybrid: CP/CR + Faithfulness/AR
+            hybAcc.add(ragas.evaluate(query, ragAnswer, hybAnswerContexts,
                     hybIds, relevant, topK));
             count++;
         }
+
+        // 清理缓存
+        ragas.clearCache();
 
         if (count == 0) {
             return Map.of("message", "评估数据集中无有效标注");
@@ -557,6 +586,11 @@ public class HybridSearchServiceImpl implements HybridSearchService {
     }
 
     // ==================== RAGAS 辅助方法 ====================
+
+    @SuppressWarnings("unchecked")
+    private List<Long> castLongList(Object obj) { return (List<Long>) obj; }
+    @SuppressWarnings("unchecked")
+    private List<String> castStringList(Object obj) { return (List<String>) obj; }
 
     /** ID 列表转文档内容列表（有父块时用父块完整段落，无父块则用 entry 全文） */
     private List<String> idsToContents(List<Long> ids, Map<Long, KnowledgeEntry> entryMap,
