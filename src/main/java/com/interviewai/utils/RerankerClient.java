@@ -114,7 +114,7 @@ public class RerankerClient {
             for (int i = 0; i < results.size(); i++) {
                 JSONObject item = results.getJSONObject(i);
                 int index = item.getInt("index");
-                double relevanceScore = item.getDouble("relevanceScore");
+                double relevanceScore = item.getDouble("relevance_score");
 
                 if (index >= 0 && index < docIds.size()) {
                     scoredDocs.add(new ScoredDoc(docIds.get(index), relevanceScore));

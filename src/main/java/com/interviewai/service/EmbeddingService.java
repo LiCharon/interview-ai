@@ -132,6 +132,44 @@ public class EmbeddingService {
     }
 
     /**
+     * 重算所有长笔记的 entry.embedding：从已有子块向量 mean pooling
+     * <p>
+     * 只更新 chunks 已存在的笔记（跳过短文本、未分块的笔记）。
+     * 不调 API，直接读子块向量计算。
+     *
+     * @return 更新条数
+     */
+    public int recomputeAllEntryEmbeddings() {
+        List<KnowledgeEntry> entries = knowledgeEntryMapper.selectList(null);
+        int updated = 0;
+
+        for (KnowledgeEntry entry : entries) {
+            List<KnowledgeChunk> chunks = knowledgeChunkMapper.selectList(
+                    new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<KnowledgeChunk>()
+                            .eq(KnowledgeChunk::getEntryId, entry.getId())
+                            .eq(KnowledgeChunk::getChunkType, "CHILD")
+                            .isNotNull(KnowledgeChunk::getEmbedding)
+                            .ne(KnowledgeChunk::getEmbedding, ""));
+
+            if (chunks.isEmpty()) continue;
+
+            List<float[]> embeddings = new ArrayList<>();
+            for (KnowledgeChunk c : chunks) {
+                float[] emb = parseEmbedding(c.getEmbedding());
+                if (emb != null) embeddings.add(emb);
+            }
+            if (embeddings.isEmpty()) continue;
+
+            entry.setEmbedding(serializeEmbedding(meanPool(embeddings)));
+            knowledgeEntryMapper.updateById(entry);
+            updated++;
+        }
+
+        log.info("Entry embedding mean pooling 重算完成: {} 条更新", updated);
+        return updated;
+    }
+
+    /**
      * 异步 AI 富化：语义切分 + embedding + 打标签 + 写摘要
      * <p>
      * 长笔记（≥300字）AI 语义切分后逐块生成 embedding；
@@ -167,7 +205,7 @@ public class EmbeddingService {
                 }
                 log.info("LLM 语义切分父块完成: entryId={}, parentCount={}", entry.getId(), parentChunks.size());
 
-                String firstChildEmbedding = null;
+                List<float[]> allChildEmbeddings = new ArrayList<>();
                 int globalChildIdx = 0;
 
                 for (int p = 0; p < parentChunks.size(); p++) {
@@ -196,9 +234,7 @@ public class EmbeddingService {
                             child.setParentId(parent.getId());
                             knowledgeChunkMapper.insert(child);
 
-                            if (firstChildEmbedding == null) {
-                                firstChildEmbedding = child.getEmbedding();
-                            }
+                            allChildEmbeddings.add(childEmb);
                             globalChildIdx++;
                         } catch (Exception e) {
                             log.error("子块 embedding 生成失败: entryId={}, parent={}, child={}",
@@ -210,9 +246,9 @@ public class EmbeddingService {
                 log.info("父子分块完成: entryId={}, parentCount={}, childCount={}",
                         entry.getId(), parentChunks.size(), globalChildIdx);
 
-                // 兼容旧逻辑：entry.embedding = 第一个子块的向量
-                if (firstChildEmbedding != null) {
-                    entry.setEmbedding(firstChildEmbedding);
+                // entry.embedding = 所有子块向量的 mean pooling
+                if (!allChildEmbeddings.isEmpty()) {
+                    entry.setEmbedding(serializeEmbedding(meanPool(allChildEmbeddings)));
                 }
             }
             log.info("Embedding 生成完成: entryId={}", entry.getId());
@@ -298,6 +334,21 @@ public class EmbeddingService {
             if (idx > 0 && idx < text.length() - sep.length()) return sep;
         }
         return null;
+    }
+
+    /**
+     * 多个等长向量的平均池化，生成一个代表全文的向量
+     */
+    private float[] meanPool(List<float[]> embeddings) {
+        if (embeddings.isEmpty()) return new float[0];
+        int dim = embeddings.get(0).length;
+        float[] pooled = new float[dim];
+        for (float[] emb : embeddings) {
+            for (int i = 0; i < dim; i++) {
+                pooled[i] += emb[i] / embeddings.size();
+            }
+        }
+        return pooled;
     }
 
     /**
