@@ -63,9 +63,9 @@ public class Bm25Index {
             }
             synchronized (indexLock) {
                 for (KnowledgeEntry entry : entries) {
-                    String content = entry.getTitle() + " " +
+                    String raw = entry.getTitle() + " " +
                             (entry.getContent() != null ? entry.getContent() : "");
-                    indexDocumentLocked(entry.getId(), content);
+                    indexDocumentLocked(entry.getId(), ContentCleaner.forEmbedding(raw));
                 }
             }
             log.info("BM25 索引初始化完成: {} 条笔记", totalDocs);
