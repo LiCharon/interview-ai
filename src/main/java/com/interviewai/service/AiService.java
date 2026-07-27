@@ -11,6 +11,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -299,16 +301,49 @@ public class AiService {
     }
 
     /**
-     * RAG 搜索 AI 总结
+     * RAG 搜索 AI 问答 — 基于检索到的笔记内容回答问题
      *
-     * @param keyword        用户搜索词
-     * @param topResultsJson Top K 结果 JSON（含 similarityScore）
-     * @return Markdown 格式搜索总结
+     * @param keyword      用户搜索词
+     * @param notesContext 检索到的笔记内容拼接（含标题和正文）
+     * @return Markdown 格式的 AI 回答
      */
-    public String ragSearchSummary(String keyword, String topResultsJson) {
+    public String ragSearchSummary(String keyword, String notesContext) {
         String systemPrompt = PromptTemplate.buildRagSearchSummarySystemPrompt();
-        String userPrompt = PromptTemplate.buildRagSearchSummaryUserPrompt(keyword, topResultsJson);
+        String userPrompt = PromptTemplate.buildRagSearchSummaryUserPrompt(keyword, notesContext);
         return deepSeekClient.chat(systemPrompt, userPrompt, 0.5);
+    }
+
+    // ==================== Query Rewrite ====================
+
+    /**
+     * LLM 改写用户搜索问题为多个搜索查询，用于多角度召回。
+     * <p>
+     * 例: "怎么处理并发" → ["Java并发编程方案","线程安全实现","多线程并发控制"]
+     *
+     * @param keyword 用户原始搜索词
+     * @return 改写后的查询列表（含原始查询，最多 4 个）
+     */
+    public List<String> rewriteQuery(String keyword) {
+        try {
+            String systemPrompt = PromptTemplate.buildRewriteSystemPrompt();
+            String userPrompt = PromptTemplate.buildRewriteUserPrompt(keyword);
+            String raw = deepSeekClient.chat(systemPrompt, userPrompt, 0.3);
+            String cleaned = DeepSeekClient.cleanJson(raw);
+            JSONArray arr = JSONUtil.parseArray(cleaned);
+            List<String> queries = new ArrayList<>();
+            queries.add(keyword); // 原始查询始终在
+            for (int i = 0; i < arr.size() && queries.size() < 4; i++) {
+                String q = arr.getStr(i).trim();
+                if (!q.isEmpty() && !queries.contains(q)) {
+                    queries.add(q);
+                }
+            }
+            log.info("Query Rewrite: {} → {} queries", keyword, queries.size());
+            return queries;
+        } catch (Exception e) {
+            log.warn("Query Rewrite 失败, 回退为原始查询: {}", e.getMessage());
+            return Collections.singletonList(keyword);
+        }
     }
 
     // ==================== 追问评分 ====================

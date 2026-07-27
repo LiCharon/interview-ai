@@ -233,15 +233,40 @@ public class PromptTemplate {
 
     /** RAG 搜索总结 — 系统提示词 */
     public static String buildRagSearchSummarySystemPrompt() {
-        return "你是一个知识管理助手。用户用自然语言搜索了个人知识库，你得到了几篇语义最相关的笔记。请基于这些笔记，给用户一个简洁的搜索总结，包括：1) 核心发现 2) 关联知识点 3) 建议补充学习的领域。";
+        return "你是一个知识管理助手。用户搜索了个人知识库，下面提供了检索到的相关笔记内容。" +
+                "请基于这些笔记内容回答用户的问题，要求：\n" +
+                "1. 直接回答用户的问题，提炼笔记中的关键信息\n" +
+                "2. 如果笔记内容不足以回答问题，如实告知\n" +
+                "3. 引用笔记内容时注明来自哪篇笔记\n" +
+                "4. 不要编造笔记中没有的信息";
     }
 
-    /** RAG 搜索总结 — 用户提示词 */
-    public static String buildRagSearchSummaryUserPrompt(String keyword, String topResultsJson) {
+    /** RAG 搜索总结 — 用户提示词（含笔记全文内容） */
+    public static String buildRagSearchSummaryUserPrompt(String keyword, String notesContext) {
         return "用户搜索：「" + keyword + "」\n\n" +
-                "以下是最相关的笔记（JSON格式，已按语义相似度排序）：\n" +
-                topResultsJson + "\n\n" +
-                "请用Markdown格式输出搜索总结，控制在300字以内。";
+                "以下是从知识库中检索到的相关笔记内容：\n" +
+                notesContext + "\n\n" +
+                "请基于以上笔记内容回答用户的问题，用Markdown格式输出。";
+    }
+
+    // ==================== 语义 Chunk 切分 Prompt ====================
+
+    // ==================== Query Rewrite Prompt ====================
+
+    /** Query 改写 — 系统提示词 */
+    public static String buildRewriteSystemPrompt() {
+        return "你是一个搜索查询改写专家。用户会输入一个搜索问题，你需要将其改写为2-3个不同的搜索查询，" +
+                "帮助从不同角度检索到更多相关内容。\n" +
+                "规则：\n" +
+                "1. 每个查询应侧重不同角度或使用不同的关键词表达\n" +
+                "2. 保留原问题的核心意图，不要偏离主题\n" +
+                "3. 优先使用技术术语替换口语化表达\n" +
+                "4. 只返回 JSON 字符串数组，如 [\"查询1\",\"查询2\"]";
+    }
+
+    /** Query 改写 — 用户提示词 */
+    public static String buildRewriteUserPrompt(String keyword) {
+        return "请将以下搜索问题改写为2-3个不同角度的搜索查询：\n\n" + keyword;
     }
 
     // ==================== 语义 Chunk 切分 Prompt ====================

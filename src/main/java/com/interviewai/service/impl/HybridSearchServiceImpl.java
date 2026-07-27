@@ -9,9 +9,11 @@ import com.interviewai.entity.SearchEval;
 import com.interviewai.mapper.KnowledgeChunkMapper;
 import com.interviewai.mapper.KnowledgeEntryMapper;
 import com.interviewai.mapper.SearchEvalMapper;
+import com.interviewai.service.AiService;
 import com.interviewai.service.EmbeddingService;
 import com.interviewai.service.HybridSearchService;
 import com.interviewai.utils.Bm25Index;
+import com.interviewai.utils.ContentCleaner;
 import com.interviewai.utils.DeepSeekClient;
 import com.interviewai.utils.RerankerClient;
 import com.interviewai.utils.RagasMetrics;
@@ -53,6 +55,27 @@ public class HybridSearchServiceImpl implements HybridSearchService {
 
     @Resource
     private Bm25Index bm25Index;
+
+    @Resource
+    private AiService aiService;
+
+    // ==================== 内部数据结构 ====================
+
+    /** 单次召回结果：两路排名 ID 列表 + 父块映射 */
+    private static class RecallResult {
+        final List<Long> bm25Ids;
+        final List<Long> vectorIds;
+        final Map<Long, Long> entryBestParentId;
+        final Map<Long, String> parentContentMap;
+
+        RecallResult(List<Long> bm25Ids, List<Long> vectorIds,
+                     Map<Long, Long> entryBestParentId, Map<Long, String> parentContentMap) {
+            this.bm25Ids = bm25Ids;
+            this.vectorIds = vectorIds;
+            this.entryBestParentId = entryBestParentId;
+            this.parentContentMap = parentContentMap;
+        }
+    }
 
     // ==================== 混合检索 ====================
 
@@ -125,9 +148,27 @@ public class HybridSearchServiceImpl implements HybridSearchService {
                 .map(Map.Entry::getKey)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
 
-        // Step 4: 合并去重
-        Set<Long> mergedIds = new LinkedHashSet<>(bm25Ids);
-        mergedIds.addAll(vectorIds);
+        // Step 4: RRF 合并 (Reciprocal Rank Fusion)
+        // 不依赖原始分数，只用排名融合两路检索结果，跨路天然可比。
+        // 两路都排前面的文档获得更高的 RRF 总分，单路高分不如两路共识。
+        final int rrfK = 60;
+        Map<Long, Double> rrfScores = new LinkedHashMap<>();
+
+        for (int i = 0; i < bm25Ids.size(); i++) {
+            rrfScores.merge(bm25Ids.get(i), 1.0 / (rrfK + i + 1), Double::sum);
+        }
+
+        List<Long> vectorIdList = new ArrayList<>(vectorIds);
+        for (int i = 0; i < vectorIdList.size(); i++) {
+            rrfScores.merge(vectorIdList.get(i), 1.0 / (rrfK + i + 1), Double::sum);
+        }
+
+        // 按 RRF 分数降序排列，取 2×topK 送入 Reranker
+        List<Long> mergedIds = rrfScores.entrySet().stream()
+                .sorted(Map.Entry.<Long, Double>comparingByValue().reversed())
+                .limit(topK * 2L)
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toList());
 
         if (mergedIds.isEmpty()) {
             return Collections.emptyList();
@@ -136,16 +177,17 @@ public class HybridSearchServiceImpl implements HybridSearchService {
         // Step 5: Reranker 精排（向量召回的 entry 优先用父块完整段落，而非整篇全文）
         Map<Long, String> candidateDocs = new LinkedHashMap<>();
         for (Long id : mergedIds) {
-            // 向量召回的 entry：用父块内容（完整段落上下文）
+            // 向量召回的 entry：用父块内容（完整段落上下文）— 清洗后送 Reranker
             Long parentId = entryBestParentId.get(id);
             if (parentId != null && parentContentMap.containsKey(parentId)) {
-                candidateDocs.put(id, parentContentMap.get(parentId));
+                candidateDocs.put(id, ContentCleaner.forReranker(parentContentMap.get(parentId)));
                 continue;
             }
-            // BM25 召回或无父块的 entry：用整篇内容
+            // BM25 召回或无父块的 entry：用整篇内容 — 清洗后送 Reranker
             for (KnowledgeEntry entry : allEntries) {
                 if (entry.getId().equals(id)) {
-                    candidateDocs.put(id, entry.getContent() != null ? entry.getContent() : "");
+                    String raw = entry.getContent() != null ? entry.getContent() : "";
+                    candidateDocs.put(id, ContentCleaner.forReranker(raw));
                     break;
                 }
             }
@@ -153,12 +195,33 @@ public class HybridSearchServiceImpl implements HybridSearchService {
 
         List<RerankerClient.ScoredDoc> reranked = rerankerClient.rerank(keyword, candidateDocs, topK);
 
-        // Step 6: 构建返回结果
+        // Step 6: 相关性门控 — 过滤低于阈值的伪相关结果
+        // Reranker sigmoid 归一化后 [0,1]，阈值 0.45:
+        //   - 高于 0.45 → 模型认为相关，保留
+        //   - 低于 0.45 → 模型认为不相关，丢弃
+        //
+        //  原始分数与 sigmoid 映射:
+        //    raw=-3 → 0.27 (明显不相关)  raw=0  → 0.50 (中性)
+        //    raw=1  → 0.58 (弱相关)      raw=3  → 0.73 (明显相关)
+        //   阈值 0.45 ≈ raw=-0.3，过滤掉模型倾向负面的结果
+        //
+        // Fallback 保护: Reranker API 失败时所有分数均为 0.5 (fallback值)
+        // 此时全部跳过门控，避免误杀
+        final double RELEVANCE_THRESHOLD = 0.45;
+        boolean allFallback = reranked.stream()
+                .allMatch(d -> Math.abs(d.relevanceScore - 0.5) < 0.001);
+        List<RerankerClient.ScoredDoc> filtered = allFallback
+                ? reranked  // API 失败 → 不透过滤，全保留
+                : reranked.stream()
+                        .filter(d -> d.relevanceScore >= RELEVANCE_THRESHOLD)
+                        .collect(Collectors.toList());
+
+        // Step 7: 构建返回结果
         Map<Long, KnowledgeEntry> entryMap = allEntries.stream()
                 .collect(Collectors.toMap(KnowledgeEntry::getId, e -> e, (a, b) -> a));
 
         List<KnowledgeVO> results = new ArrayList<>();
-        for (RerankerClient.ScoredDoc doc : reranked) {
+        for (RerankerClient.ScoredDoc doc : filtered) {
             KnowledgeEntry entry = entryMap.get(doc.entryId);
             if (entry != null) {
                 KnowledgeVO vo = toVO(entry);
@@ -167,8 +230,166 @@ public class HybridSearchServiceImpl implements HybridSearchService {
             }
         }
 
-        log.info("混合检索完成: keyword={}, bm25召回={}, 向量召回={}, 合并={}, 最终={}",
-                keyword, bm25Ids.size(), vectorIds.size(), mergedIds.size(), results.size());
+        log.info("混合检索完成: keyword={}, bm25={}, vec={}, RRF={}, Reranker过滤{}/{}, 最终={}",
+                keyword, bm25Ids.size(), vectorIds.size(), mergedIds.size(),
+                filtered.size(), reranked.size(), results.size());
+        return results;
+    }
+
+    // ==================== 多查询混合检索（Query Rewrite） ====================
+
+    /**
+     * 单次召回：BM25 + 向量双路，不做融合，不做 Reranker。
+     * 返回两路排名 ID 列表供调用方做跨查询 RRF 合并。
+     */
+    private RecallResult recall(String keyword, List<KnowledgeEntry> allEntries,
+                                Set<Long> userEntryIds, List<KnowledgeChunk> allChunks,
+                                int recallTopK) {
+        // BM25
+        List<Long> bm25Ids = bm25Index.search(keyword, recallTopK).stream()
+                .filter(userEntryIds::contains)
+                .collect(Collectors.toList());
+
+        // 向量
+        float[] queryEmbedding = embeddingService.embed(keyword);
+        Map<Long, Double> entryBestScore = new LinkedHashMap<>();
+        Map<Long, Long> entryBestParentId = new HashMap<>();
+        Map<Long, String> parentContentMap = new HashMap<>();
+
+        for (KnowledgeChunk chunk : allChunks) {
+            if ("PARENT".equals(chunk.getChunkType())) {
+                parentContentMap.put(chunk.getId(), chunk.getContent());
+                continue;
+            }
+            if (!"CHILD".equals(chunk.getChunkType())) continue;
+            float[] chunkEmb = embeddingService.parseEmbedding(chunk.getEmbedding());
+            if (chunkEmb == null) continue;
+            double score = embeddingService.cosineSimilarity(queryEmbedding, chunkEmb);
+            double current = entryBestScore.getOrDefault(chunk.getEntryId(), -1.0);
+            if (score > current) {
+                entryBestScore.put(chunk.getEntryId(), score);
+                entryBestParentId.put(chunk.getEntryId(), chunk.getParentId());
+            }
+        }
+
+        // entry 级兜底
+        for (KnowledgeEntry entry : allEntries) {
+            if (entryBestScore.containsKey(entry.getId())) continue;
+            if (entry.getEmbedding() == null || entry.getEmbedding().isEmpty()) continue;
+            float[] entryEmb = embeddingService.parseEmbedding(entry.getEmbedding());
+            if (entryEmb == null) continue;
+            entryBestScore.put(entry.getId(),
+                    embeddingService.cosineSimilarity(queryEmbedding, entryEmb));
+        }
+
+        List<Long> vectorIds = entryBestScore.entrySet().stream()
+                .sorted(Map.Entry.<Long, Double>comparingByValue().reversed())
+                .limit(recallTopK)
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toList());
+
+        return new RecallResult(bm25Ids, vectorIds, entryBestParentId, parentContentMap);
+    }
+
+    @Override
+    public List<KnowledgeVO> hybridSearchWithRewrite(String keyword, Long userId, int topK) {
+        // Step 1: 加载用户笔记（一次）
+        List<KnowledgeEntry> allEntries = knowledgeEntryMapper.selectList(
+                new LambdaQueryWrapper<KnowledgeEntry>()
+                        .eq(KnowledgeEntry::getUserId, userId));
+        if (allEntries.isEmpty()) return Collections.emptyList();
+
+        Set<Long> userEntryIds = allEntries.stream()
+                .map(KnowledgeEntry::getId).collect(Collectors.toSet());
+        List<KnowledgeChunk> allChunks = knowledgeChunkMapper.selectList(
+                new LambdaQueryWrapper<KnowledgeChunk>()
+                        .in(KnowledgeChunk::getEntryId, userEntryIds)
+                        .isNotNull(KnowledgeChunk::getEmbedding)
+                        .ne(KnowledgeChunk::getEmbedding, ""));
+
+        // Step 2: LLM 改写查询
+        List<String> queries = aiService.rewriteQuery(keyword);
+        int recallEach = topK * 2;
+        log.info("多查询检索: {} queries, recallEach={}", queries.size(), recallEach);
+
+        // Step 3: 多路召回（每个 query 一次 BM25 + 向量）
+        List<RecallResult> allRecalls = new ArrayList<>();
+        for (String q : queries) {
+            allRecalls.add(recall(q, allEntries, userEntryIds, allChunks, recallEach));
+        }
+
+        // Step 4: 跨查询 RRF 合并所有召回结果
+        final int rrfK = 60;
+        Map<Long, Double> rrfScores = new LinkedHashMap<>();
+        // 合并所有 recall 结果的父块映射
+        Map<Long, Long> globalBestParentId = new HashMap<>();
+        Map<Long, String> globalParentContentMap = new HashMap<>();
+
+        for (RecallResult r : allRecalls) {
+            for (int i = 0; i < r.bm25Ids.size(); i++) {
+                rrfScores.merge(r.bm25Ids.get(i), 1.0 / (rrfK + i + 1), Double::sum);
+            }
+            for (int i = 0; i < r.vectorIds.size(); i++) {
+                rrfScores.merge(r.vectorIds.get(i), 1.0 / (rrfK + i + 1), Double::sum);
+            }
+            globalBestParentId.putAll(r.entryBestParentId);
+            globalParentContentMap.putAll(r.parentContentMap);
+        }
+
+        List<Long> mergedIds = rrfScores.entrySet().stream()
+                .sorted(Map.Entry.<Long, Double>comparingByValue().reversed())
+                .limit(topK * 2L)
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toList());
+
+        if (mergedIds.isEmpty()) return Collections.emptyList();
+
+        // Step 5: 单次 Reranker 精排
+        Map<Long, String> candidateDocs = new LinkedHashMap<>();
+        for (Long id : mergedIds) {
+            Long parentId = globalBestParentId.get(id);
+            if (parentId != null && globalParentContentMap.containsKey(parentId)) {
+                candidateDocs.put(id, ContentCleaner.forReranker(
+                        globalParentContentMap.get(parentId)));
+                continue;
+            }
+            for (KnowledgeEntry entry : allEntries) {
+                if (entry.getId().equals(id)) {
+                    String raw = entry.getContent() != null ? entry.getContent() : "";
+                    candidateDocs.put(id, ContentCleaner.forReranker(raw));
+                    break;
+                }
+            }
+        }
+
+        List<RerankerClient.ScoredDoc> reranked = rerankerClient.rerank(keyword, candidateDocs, topK);
+
+        // Step 6: 相关性门控
+        final double THRESHOLD = 0.45;
+        boolean allFallback = reranked.stream()
+                .allMatch(d -> Math.abs(d.relevanceScore - 0.5) < 0.001);
+        List<RerankerClient.ScoredDoc> filtered = allFallback
+                ? reranked
+                : reranked.stream().filter(d -> d.relevanceScore >= THRESHOLD)
+                        .collect(Collectors.toList());
+
+        // Step 7: 构建结果
+        Map<Long, KnowledgeEntry> entryMap = allEntries.stream()
+                .collect(Collectors.toMap(KnowledgeEntry::getId, e -> e, (a, b) -> a));
+
+        List<KnowledgeVO> results = new ArrayList<>();
+        for (RerankerClient.ScoredDoc doc : filtered) {
+            KnowledgeEntry entry = entryMap.get(doc.entryId);
+            if (entry != null) {
+                KnowledgeVO vo = toVO(entry);
+                vo.setSimilarityScore(doc.relevanceScore);
+                results.add(vo);
+            }
+        }
+
+        log.info("多查询检索完成: keyword={}, queries={}, 合并召回={}, reranker过滤{}/{}, 最终={}",
+                keyword, queries.size(), mergedIds.size(),
+                filtered.size(), reranked.size(), results.size());
         return results;
     }
 
@@ -333,18 +554,26 @@ public class HybridSearchServiceImpl implements HybridSearchService {
         onSources.accept(sourcesJson);
 
         if (results.isEmpty()) {
-            onDone.accept("暂无相关笔记，请先创建一些笔记。");
+            // 区分"库空"与"有笔记但不相关"
+            boolean hasNotes = knowledgeEntryMapper.selectCount(
+                    new LambdaQueryWrapper<KnowledgeEntry>()
+                            .eq(KnowledgeEntry::getUserId, userId)) > 0;
+            if (!hasNotes) {
+                onDone.accept("你的知识库还是空的，先去创建一些笔记吧。");
+            } else {
+                onDone.accept("你的知识库中暂未找到与这个问题相关的内容，试试换个问法？");
+            }
             return;
         }
 
-        // Step 3: 构建上下文，流式生成回答
+        // Step 3: 构建上下文（清洗 Markdown 噪声），流式生成回答
         StringBuilder context = new StringBuilder();
         for (int i = 0; i < results.size(); i++) {
             KnowledgeVO vo = results.get(i);
             context.append("【笔记").append(i + 1).append("】").append(vo.getTitle()).append("\n");
             String content = vo.getContent();
             if (content != null) {
-                context.append(content, 0, Math.min(content.length(), 800)).append("\n\n");
+                context.append(ContentCleaner.forLLM(content, 800)).append("\n\n");
             }
         }
 
@@ -502,14 +731,19 @@ public class HybridSearchServiceImpl implements HybridSearchService {
                     allChunks, topK);
             List<String> vecContexts = idsToContents(vecIds, entryMap, entryParentContents);
 
-            // 混合召回
-            Set<Long> hybMergeIds = new LinkedHashSet<>();
-            int maxLen = Math.max(bm25Ids.size(), vecIds.size());
-            for (int i = 0; i < maxLen && hybMergeIds.size() < topK; i++) {
-                if (i < bm25Ids.size()) hybMergeIds.add(bm25Ids.get(i));
-                if (i < vecIds.size()) hybMergeIds.add(vecIds.get(i));
+            // 混合召回 — RRF 合并
+            Map<Long, Double> hybRrf = new LinkedHashMap<>();
+            for (int i = 0; i < bm25Ids.size(); i++) {
+                hybRrf.merge(bm25Ids.get(i), 1.0 / (60 + i + 1), Double::sum);
             }
-            List<Long> hybIds = new ArrayList<>(hybMergeIds);
+            for (int i = 0; i < vecIds.size(); i++) {
+                hybRrf.merge(vecIds.get(i), 1.0 / (60 + i + 1), Double::sum);
+            }
+            List<Long> hybIds = hybRrf.entrySet().stream()
+                    .sorted(Map.Entry.<Long, Double>comparingByValue().reversed())
+                    .limit(topK)
+                    .map(Map.Entry::getKey)
+                    .collect(Collectors.toList());
 
             // AI 回答
             List<KnowledgeVO> hybResults = hybridSearch(eval.getQuery(), userId, topK);

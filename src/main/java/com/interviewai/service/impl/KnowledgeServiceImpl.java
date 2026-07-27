@@ -13,8 +13,10 @@ import com.interviewai.entity.KnowledgeEntry;
 import com.interviewai.mapper.KnowledgeEntryMapper;
 import com.interviewai.service.AiService;
 import com.interviewai.service.EmbeddingService;
+import com.interviewai.service.HybridSearchService;
 import com.interviewai.service.KnowledgeService;
 import com.interviewai.utils.Bm25Index;
+import com.interviewai.utils.ContentCleaner;
 import com.interviewai.vo.KnowledgeVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -43,6 +45,9 @@ public class KnowledgeServiceImpl implements KnowledgeService {
 
     @Resource
     private Bm25Index bm25Index;
+
+    @Resource
+    private HybridSearchService hybridSearchService;
 
     @Override
     public PageResult<KnowledgeVO> list(Long userId, String category, String keyword, int page, int size) {
@@ -103,9 +108,9 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         knowledgeEntryMapper.insert(entry);
         log.info("知识库笔记创建成功: id={}, title={}", entry.getId(), entry.getTitle());
 
-        // 增量更新 BM25 索引（免重建）
+        // 增量更新 BM25 索引（清洗 Markdown 噪声后建索引）
         bm25Index.addOrUpdateDocument(entry.getId(),
-                entry.getTitle() + " " + entry.getContent());
+                ContentCleaner.forEmbedding(entry.getTitle() + " " + entry.getContent()));
 
         // 异步生成 embedding（不阻塞创建响应）
         embeddingService.generateAndSave(entry);
@@ -149,7 +154,7 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         // 如果标题或内容变了，增量更新 BM25 索引 + 重新生成 embedding
         if (request.getTitle() != null || request.getContent() != null) {
             bm25Index.addOrUpdateDocument(entry.getId(),
-                    entry.getTitle() + " " + entry.getContent());
+                    ContentCleaner.forEmbedding(entry.getTitle() + " " + entry.getContent()));
         }
         if (request.getContent() != null) {
             embeddingService.generateAndSave(entry);
@@ -174,18 +179,8 @@ public class KnowledgeServiceImpl implements KnowledgeService {
 
     @Override
     public List<KnowledgeVO> ragSearch(String keyword, Long userId, int topK) {
-        // 查询当前用户所有已有 embedding 的笔记
-        LambdaQueryWrapper<KnowledgeEntry> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(KnowledgeEntry::getUserId, userId)
-                .isNotNull(KnowledgeEntry::getEmbedding)
-                .ne(KnowledgeEntry::getEmbedding, "");
-
-        List<KnowledgeEntry> candidates = knowledgeEntryMapper.selectList(wrapper);
-        if (candidates.isEmpty()) {
-            return List.of();
-        }
-
-        return embeddingService.semanticSearch(keyword, candidates, topK);
+        // 委托给多查询混合检索：LLM Query Rewrite → 多路召回 → RRF → Reranker
+        return hybridSearchService.hybridSearchWithRewrite(keyword, userId, topK);
     }
 
     @Override
@@ -208,27 +203,41 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         Map<String, Object> resultMap = new HashMap<>();
         resultMap.put("results", results);
 
+        // 检查用户是否有笔记（区分"库是空的"和"有笔记但不相关"）
+        boolean hasNotes = knowledgeEntryMapper.selectCount(
+                new LambdaQueryWrapper<KnowledgeEntry>()
+                        .eq(KnowledgeEntry::getUserId, userId)) > 0;
+
         if (!results.isEmpty()) {
-            // 生成 AI 搜索总结（不需要 embedding 字段传给 AI）
-            String resultsJson = cn.hutool.json.JSONUtil.toJsonStr(
-                    results.stream().map(vo -> {
-                        Map<String, Object> m = new HashMap<>();
-                        m.put("title", vo.getTitle());
-                        m.put("summary", vo.getAiSummary() != null ? vo.getAiSummary() : "");
-                        m.put("tags", vo.getTags() != null ? vo.getTags() : "");
-                        m.put("similarity", String.format("%.2f", vo.getSimilarityScore() != null ? vo.getSimilarityScore() : 0));
-                        return m;
-                    }).collect(java.util.stream.Collectors.toList())
-            );
+            // 拼接笔记全文内容供 LLM 阅读理解
+            StringBuilder ctx = new StringBuilder();
+            for (int i = 0; i < results.size(); i++) {
+                KnowledgeVO vo = results.get(i);
+                ctx.append("【笔记").append(i + 1).append("】标题：").append(vo.getTitle()).append("\n");
+                String content = vo.getContent();
+                if (content != null && !content.isEmpty()) {
+                    // 清洗 Markdown 噪声 + 智能截断（在段落边界截）
+                    ctx.append("内容：")
+                            .append(ContentCleaner.forLLM(content, 1500))
+                            .append("\n\n");
+                }
+            }
             try {
-                String aiSummary = aiService.ragSearchSummary(keyword, resultsJson);
-                resultMap.put("aiSummary", aiSummary);
+                String aiAnswer = aiService.ragSearchSummary(keyword, ctx.toString());
+                resultMap.put("aiAnswer", aiAnswer);
             } catch (Exception e) {
-                log.error("AI 搜索总结生成失败", e);
-                resultMap.put("aiSummary", "AI 总结生成失败，请稍后重试");
+                log.error("AI 搜索问答生成失败", e);
+                resultMap.put("aiAnswer", "AI 回答生成失败，请稍后重试");
             }
         } else {
-            resultMap.put("aiSummary", "暂无相关笔记，建议先创建一些笔记再搜索。");
+            // 相关性门控后无结果：区分"库空"和"有笔记但不相关"
+            if (!hasNotes) {
+                resultMap.put("aiAnswer", "你的知识库还是空的，先去创建一些笔记吧。创建后就可以用自然语言搜索和提问了。");
+            } else {
+                resultMap.put("aiAnswer", "你的知识库中暂未找到与「" + keyword + "」直接相关的内容。"
+                        + "试试换个关键词或换个角度提问？"
+                        + "如果这个问题确实重要，可以考虑补充相关笔记。");
+            }
         }
 
         return resultMap;

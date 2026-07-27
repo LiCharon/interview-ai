@@ -7,6 +7,7 @@ import com.interviewai.entity.KnowledgeEntry;
 import com.interviewai.mapper.KnowledgeChunkMapper;
 import com.interviewai.mapper.KnowledgeEntryMapper;
 import com.interviewai.utils.EmbeddingClient;
+import com.interviewai.utils.ContentCleaner;
 import com.interviewai.vo.KnowledgeVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Async;
@@ -186,9 +187,10 @@ public class EmbeddingService {
         try {
             // Step 1: 语义切分（长文本）或整篇嵌入（短文本）
             if (content.length() < 300) {
-                // 短文本：整篇一个 embedding
+                // 短文本：整篇一个 embedding（先清洗 Markdown 噪声）
                 log.info("短笔记整篇嵌入: entryId={}, length={}", entry.getId(), content.length());
-                float[] embedding = embeddingClient.embed(content);
+                String cleaned = ContentCleaner.forEmbedding(content);
+                float[] embedding = embeddingClient.embed(cleaned);
                 entry.setEmbedding(serializeEmbedding(embedding));
             } else {
                 // 长文本：父子双层分块
@@ -224,7 +226,8 @@ public class EmbeddingService {
                     List<String> children = recursiveSplit(parentContent, 300);
                     for (int c = 0; c < children.size(); c++) {
                         try {
-                            float[] childEmb = embeddingClient.embed(children.get(c));
+                            float[] childEmb = embeddingClient.embed(
+                                    ContentCleaner.forEmbedding(children.get(c)));
                             KnowledgeChunk child = new KnowledgeChunk();
                             child.setEntryId(entry.getId());
                             child.setChunkIndex(c);

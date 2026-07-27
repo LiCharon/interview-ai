@@ -70,4 +70,17 @@ public interface HybridSearchService {
                                      Consumer<String> onSources,
                                      Consumer<String> onChunk,
                                      Consumer<String> onDone);
+
+    /**
+     * 多查询混合检索：LLM 改写 query → 多路召回 → RRF 合并 → 单次 Reranker
+     * <p>
+     * 把用户的自然语言问题改写为 2-3 个不同角度的搜索查询，分别做 BM25 + 向量召回，
+     * 所有召回结果 RRF 合并后，只跑一次 Reranker 精排。
+     *
+     * @param keyword 用户原始搜索词
+     * @param userId  用户ID
+     * @param topK    返回条数
+     * @return 精排后的笔记列表
+     */
+    List<KnowledgeVO> hybridSearchWithRewrite(String keyword, Long userId, int topK);
 }
