@@ -22,7 +22,7 @@
           </el-radio-group>
         </div>
         <div class="search-area">
-          <el-input v-model="searchKeyword" placeholder="RAG 语义搜索 — 用自然语言搜笔记" clearable
+          <el-input v-model="searchKeyword" placeholder="AI 混合搜索 — BM25 + 向量 + AI 精排，用自然语言搜笔记" clearable
                     @keyup.enter="handleRagSearch" @clear="resetSearch">
             <template #prefix><el-icon><Search /></el-icon></template>
           </el-input>
@@ -32,32 +32,45 @@
         </div>
       </div>
 
-      <!-- RAG 搜索结果 -->
+      <!-- RAG 搜索结果：AI 回答 + 来源笔记 -->
       <div class="card" v-if="searchMode">
-        <h3>语义搜索结果（{{ searchResults.length }} 条）</h3>
         <div v-if="searching" class="search-loading">
-          <el-icon class="is-loading" :size="24"><Loading /></el-icon>
-          <p>正在计算语义相似度...</p>
+          <el-icon class="is-loading" :size="32"><Loading /></el-icon>
+          <p>AI 正在阅读理解你的笔记并生成回答...</p>
+          <p style="font-size:12px;color:var(--color-text-secondary);margin-top:4px">检索 → Reranker 精排 → LLM 阅读理解</p>
         </div>
         <template v-else>
-          <el-table v-if="searchResults.length" :data="searchResults" stripe @row-click="handleRowClick" style="cursor:pointer">
-            <el-table-column label="标题" show-overflow-tooltip>
-              <template #default="{ row }">
-                <span>{{ row.title }}</span>
-                <el-tag size="small" style="margin-left:8px">{{ row.categoryName }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="语义相似度" width="140" align="center">
-              <template #default="{ row }">
-                <el-progress :percentage="Math.round((row.similarityScore || 0) * 100)"
-                             :color="scoreColor(row.similarityScore)" :stroke-width="8" />
-              </template>
-            </el-table-column>
-            <el-table-column prop="updatedAt" label="更新时间" width="120" align="center">
-              <template #default="{ row }">{{ row.updatedAt?.substring(0, 10) }}</template>
-            </el-table-column>
-          </el-table>
-          <el-empty v-else description="没有找到语义相关的笔记，试试换个说法" />
+          <!-- AI 回答 -->
+          <div v-if="aiAnswer" class="ai-answer-card">
+            <div class="ai-answer-header">
+              <span class="ai-badge">🤖 AI 回答</span>
+              <span class="ai-hint">基于你的笔记内容生成</span>
+            </div>
+            <div class="ai-answer-body" v-html="renderedAiAnswer"></div>
+          </div>
+          <el-empty v-if="!aiAnswer && !searchResults.length" description="没有找到相关笔记，试试换个说法" />
+
+          <!-- 来源笔记 -->
+          <div v-if="searchResults.length" class="sources-section">
+            <h4>📄 参考笔记（{{ searchResults.length }} 篇）</h4>
+            <el-table :data="searchResults" stripe @row-click="handleRowClick" style="cursor:pointer">
+              <el-table-column label="标题" show-overflow-tooltip>
+                <template #default="{ row }">
+                  <span>{{ row.title }}</span>
+                  <el-tag size="small" style="margin-left:8px">{{ row.categoryName }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="相关度" width="120" align="center">
+                <template #default="{ row }">
+                  <el-progress :percentage="Math.round((row.similarityScore || 0) * 100)"
+                               :color="scoreColor(row.similarityScore)" :stroke-width="8" />
+                </template>
+              </el-table-column>
+              <el-table-column prop="updatedAt" label="更新时间" width="120" align="center">
+                <template #default="{ row }">{{ row.updatedAt?.substring(0, 10) }}</template>
+              </el-table-column>
+            </el-table>
+          </div>
         </template>
       </div>
 
@@ -109,11 +122,11 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import NavBar from '../components/NavBar.vue'
-import { getKnowledgeList, ragSearch, deleteKnowledge } from '../api/knowledge'
+import { getKnowledgeList, ragSearchWithAi, deleteKnowledge } from '../api/knowledge'
 
 const router = useRouter()
 
@@ -150,25 +163,48 @@ function handlePageChange(page) {
   loadList()
 }
 
-// ————— RAG 搜索 —————
+// ————— RAG 搜索（AI 阅读理解笔记内容后回答） —————
 const searchKeyword = ref('')
 const searching = ref(false)
 const searchMode = ref(false)
 const searchResults = ref([])
+const aiAnswer = ref('')
+
+// 简单 Markdown → HTML 渲染
+function renderMarkdown(text) {
+  if (!text) return ''
+  return text
+    .replace(/### (.+)/g, '<h4>$1</h4>')
+    .replace(/## (.+)/g, '<h3>$1</h3>')
+    .replace(/# (.+)/g, '<h2>$1</h2>')
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*(.+?)\*/g, '<em>$1</em>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/^- (.+)/gm, '<li>$1</li>')
+    .replace(/(<li>.*<\/li>)/gs, '<ul>$1</ul>')
+    .replace(/\n\n/g, '</p><p>')
+    .replace(/\n/g, '<br>')
+}
+
+const renderedAiAnswer = computed(() => {
+  return '<p>' + renderMarkdown(aiAnswer.value) + '</p>'
+})
 
 async function handleRagSearch() {
   if (!searchKeyword.value.trim()) return
   searching.value = true
   searchResults.value = []
+  aiAnswer.value = ''
   searchMode.value = true
   try {
-    const res = await ragSearch(searchKeyword.value, 10)
-    searchResults.value = res.data || []
-    if (searchResults.value.length === 0) {
-      ElMessage.info('没有语义相关的笔记，试试换个说法或先创建一些笔记')
+    const res = await ragSearchWithAi(searchKeyword.value, 10)
+    searchResults.value = res.data?.results || []
+    aiAnswer.value = res.data?.aiAnswer || ''
+    if (searchResults.value.length === 0 && !aiAnswer.value) {
+      ElMessage.info('没有找到相关笔记，试试换个说法或先创建一些笔记')
     }
   } catch {
-    ElMessage.error('语义搜索失败，请稍后重试')
+    ElMessage.error('AI 搜索失败，请稍后重试')
   } finally {
     searching.value = false
   }
@@ -178,6 +214,7 @@ function resetSearch() {
   searchKeyword.value = ''
   searchMode.value = false
   searchResults.value = []
+  aiAnswer.value = ''
 }
 
 function scoreColor(score) {
@@ -245,6 +282,61 @@ onMounted(() => {
 .search-loading {
   text-align: center;
   padding: var(--space-xl);
+  color: var(--color-text-secondary);
+}
+
+/* AI 回答卡片 */
+.ai-answer-card {
+  background: linear-gradient(135deg, #f0f7ff 0%, #f5f0ff 100%);
+  border: 1px solid #d4c5f0;
+  border-radius: 12px;
+  padding: var(--space-lg);
+  margin-bottom: var(--space-lg);
+}
+.ai-answer-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  margin-bottom: var(--space-md);
+  padding-bottom: var(--space-sm);
+  border-bottom: 1px solid #e8e0f0;
+}
+.ai-badge {
+  background: linear-gradient(135deg, #6c5ce7, #a29bfe);
+  color: #fff;
+  padding: 2px 12px;
+  border-radius: 20px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ai-hint {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+.ai-answer-body {
+  line-height: 1.8;
+  color: var(--color-text-primary);
+  font-size: var(--text-base);
+}
+.ai-answer-body :deep(h2) { font-size: 18px; margin: 16px 0 8px; }
+.ai-answer-body :deep(h3) { font-size: 16px; margin: 12px 0 6px; }
+.ai-answer-body :deep(h4) { font-size: 15px; margin: 10px 0 4px; }
+.ai-answer-body :deep(strong) { color: #5b3cc4; }
+.ai-answer-body :deep(code) {
+  background: #f0edf6;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 13px;
+}
+.ai-answer-body :deep(li) { margin-left: 20px; }
+.ai-answer-body :deep(p) { margin-bottom: 8px; }
+.ai-answer-body :deep(ul) { margin: 8px 0; }
+
+/* 来源笔记区域 */
+.sources-section { margin-top: var(--space-lg); }
+.sources-section h4 {
+  margin: 0 0 var(--space-md);
+  font-size: var(--text-base);
   color: var(--color-text-secondary);
 }
 
