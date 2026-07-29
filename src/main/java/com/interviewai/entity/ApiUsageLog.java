@@ -41,5 +41,11 @@ public class ApiUsageLog {
     /** 总 token 数（prompt + completion） */
     private Integer totalTokens;
 
+    /** API 调用耗时(毫秒) */
+    private Integer durationMs;
+
+    /** 是否成功: 1=成功, 0=失败（超时/异常） */
+    private Integer success;
+
     private LocalDateTime createdAt;
 }

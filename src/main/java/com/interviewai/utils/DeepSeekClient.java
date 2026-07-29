@@ -96,6 +96,7 @@ public class DeepSeekClient {
 
         String url = baseUrl + "/v1/chat/completions";
 
+        long startTime = System.currentTimeMillis();
         log.info("DeepSeek API 调用: model={}, promptLength={}", model, userPrompt.length());
 
         try (HttpResponse response = HttpRequest.post(url)
@@ -126,14 +127,17 @@ public class DeepSeekClient {
                     .getStr("content");
 
             // 解析 token 用量（DeepSeek 兼容 OpenAI 的 usage 格式）
-            logUsage(jsonResponse);
+            logUsage(jsonResponse, startTime, true);
 
-            log.info("DeepSeek API 调用成功: responseLength={}", content != null ? content.length() : 0);
+            log.info("DeepSeek API 调用成功: responseLength={}, duration={}ms",
+                    content != null ? content.length() : 0, System.currentTimeMillis() - startTime);
             return content;
 
         } catch (BusinessException e) {
+            logUsageError(startTime);
             throw e;
         } catch (Exception e) {
+            logUsageError(startTime);
             log.error("DeepSeek API 调用异常", e);
             throw new BusinessException(ResultCode.AI_TIMEOUT, "AI服务调用超时或网络异常");
         }
@@ -182,6 +186,7 @@ public class DeepSeekClient {
         body.put("temperature", temperature);
 
         String url = baseUrl + "/v1/chat/completions";
+        long startTime = System.currentTimeMillis();
         log.info("DeepSeek 流式调用: model={}, promptLength={}", model, userPrompt.length());
 
         StringBuilder fullContent = new StringBuilder();
@@ -197,6 +202,7 @@ public class DeepSeekClient {
             if (response.getStatus() != 200) {
                 String errorBody = response.body();
                 log.error("DeepSeek 流式 API 返回错误: status={}, body={}", response.getStatus(), errorBody);
+                logUsageError(startTime);
                 throw new BusinessException(ResultCode.AI_ERROR);
             }
 
@@ -212,7 +218,8 @@ public class DeepSeekClient {
 
                         // 结束标记
                         if ("[DONE]".equals(data)) {
-                            log.info("DeepSeek 流式调用完成: totalLength={}", fullContent.length());
+                            log.info("DeepSeek 流式调用完成: totalLength={}, duration={}ms",
+                                    fullContent.length(), System.currentTimeMillis() - startTime);
                             break;
                         }
 
@@ -242,7 +249,7 @@ public class DeepSeekClient {
                 if (lastChunkJson != null) {
                     try {
                         JSONObject lastChunk = JSONUtil.parseObj(lastChunkJson);
-                        logUsage(lastChunk);
+                        logUsage(lastChunk, startTime, true);
                     } catch (Exception e) {
                         log.debug("流式 usage 提取失败（可能 API 不支持 stream_options）", e);
                     }
@@ -250,8 +257,10 @@ public class DeepSeekClient {
             }
 
         } catch (BusinessException e) {
+            logUsageError(startTime);
             throw e;
         } catch (Exception e) {
+            logUsageError(startTime);
             log.error("DeepSeek 流式调用异常", e);
             throw new BusinessException(ResultCode.AI_TIMEOUT, "AI服务调用超时或网络异常");
         }
@@ -283,6 +292,7 @@ public class DeepSeekClient {
         body.put("temperature", temperature);
 
         String url = baseUrl + "/v1/chat/completions";
+        long startTime = System.currentTimeMillis();
         log.info("DeepSeek chatWithTools: model={}, messagesCount={}, toolsCount={}",
                 model, messages.size(), tools.size());
 
@@ -296,6 +306,7 @@ public class DeepSeekClient {
             if (response.getStatus() != 200) {
                 String errorBody = response.body();
                 log.error("DeepSeek chatWithTools 返回错误: status={}, body={}", response.getStatus(), errorBody);
+                logUsageError(startTime);
                 throw new BusinessException(ResultCode.AI_ERROR);
             }
 
@@ -305,6 +316,7 @@ public class DeepSeekClient {
 
             if (choices == null || choices.isEmpty()) {
                 log.error("DeepSeek chatWithTools 返回为空: {}", responseBody);
+                logUsageError(startTime);
                 throw new BusinessException(ResultCode.AI_RESPONSE_FORMAT_ERROR);
             }
 
@@ -313,7 +325,7 @@ public class DeepSeekClient {
             String content = message.getStr("content");
 
             // 解析 token 用量
-            logUsage(jsonResponse);
+            logUsage(jsonResponse, startTime, true);
 
             // 解析 tool_calls
             List<ToolCall> toolCalls = new ArrayList<>();
@@ -338,8 +350,10 @@ public class DeepSeekClient {
             return new ToolCallResponse(content, toolCalls, finishReason);
 
         } catch (BusinessException e) {
+            logUsageError(startTime);
             throw e;
         } catch (Exception e) {
+            logUsageError(startTime);
             log.error("DeepSeek chatWithTools 调用异常", e);
             throw new BusinessException(ResultCode.AI_TIMEOUT, "AI服务调用超时或网络异常");
         }
@@ -349,11 +363,16 @@ public class DeepSeekClient {
 
     /**
      * 从 API 响应 JSON 中提取 usage，自动检测调用方，异步写日志
+     *
+     * @param jsonResponse API 返回的完整 JSON
+     * @param startTime    调用开始时间戳，用于计算耗时
+     * @param success      是否调用成功
      */
-    private void logUsage(JSONObject jsonResponse) {
-        // ⚠️ 必须在异步之前获取调用栈，因为 CompletableFuture 在线程池中执行
+    private void logUsage(JSONObject jsonResponse, long startTime, boolean success) {
+        // ⚠️ 必须在异步之前获取调用栈和耗时，因为 CompletableFuture 在线程池中执行
         String caller = detectCaller();
         String purpose = resolvePurpose(caller);
+        int durationMs = (int) (System.currentTimeMillis() - startTime);
 
         CompletableFuture.runAsync(() -> {
             try {
@@ -371,12 +390,42 @@ public class DeepSeekClient {
                 log.setPromptTokens(promptTokens);
                 log.setCompletionTokens(completionTokens);
                 log.setTotalTokens(promptTokens + completionTokens);
+                log.setDurationMs(durationMs);
+                log.setSuccess(success ? 1 : 0);
                 log.setCreatedAt(LocalDateTime.now());
 
                 apiUsageLogMapper.insert(log);
             } catch (Exception e) {
                 // 用量记录失败不影响主流程
                 log.debug("Token 用量记录失败", e);
+            }
+        });
+    }
+
+    /**
+     * 调用失败时记录一条无 token 数、success=0 的日志
+     */
+    private void logUsageError(long startTime) {
+        String caller = detectCaller();
+        String purpose = resolvePurpose(caller);
+        int durationMs = (int) (System.currentTimeMillis() - startTime);
+
+        CompletableFuture.runAsync(() -> {
+            try {
+                ApiUsageLog log = new ApiUsageLog();
+                log.setCaller(caller);
+                log.setPurpose(purpose);
+                log.setModel(model);
+                log.setPromptTokens(0);
+                log.setCompletionTokens(0);
+                log.setTotalTokens(0);
+                log.setDurationMs(durationMs);
+                log.setSuccess(0);
+                log.setCreatedAt(LocalDateTime.now());
+
+                apiUsageLogMapper.insert(log);
+            } catch (Exception e) {
+                log.debug("用量失败日志记录异常", e);
             }
         });
     }
