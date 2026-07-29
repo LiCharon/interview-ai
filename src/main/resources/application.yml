@@ -73,3 +73,14 @@ tesseract:
   languages: chi_sim+eng
   oem: 3
   psm: 6
+
+# Actuator 健康检查 / 指标监控
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: always   # 显示 DB/Redis/Disk 子检查详情
+      show-components: always
