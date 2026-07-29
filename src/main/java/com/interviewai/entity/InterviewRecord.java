@@ -63,6 +63,9 @@ public class InterviewRecord {
     /** 面试模式 (PIPELINE/AGENT) */
     private String mode;
 
+    /** Agent 状态机: AWAITING_ANSWER / EVALUATING / AWAITING_DECISION / COMPLETED */
+    private String agentState;
+
     /** Agent对话历史 (JSON数组) */
     private String conversationHistory;
 

@@ -465,10 +465,10 @@ public class DeepSeekClient {
             case "scoreFollowUpStream":     return "FOLLOWUP_SCORE";
             case "generateReport":
             case "generateReportStream":    return "REPORT_GEN";
-            case "runOrchestrator":
-            case "runInterviewer":
-            case "runEvaluator":
-            case "agentChat":              return "AGENT_LOOP";
+            case "runOrchestrator":         return "AGENT_ORCHESTRATOR";
+            case "runInterviewer":         return "AGENT_INTERVIEWER";
+            case "runEvaluator":           return "AGENT_EVALUATOR";
+            case "agentChat":              return "AGENT_CHAT";
             case "generateRagAnswer":
             case "ragSearchSummary":
             case "hybridSearchAndAnswerStream": return "RAG_SEARCH";

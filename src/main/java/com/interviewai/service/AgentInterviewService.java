@@ -22,8 +22,17 @@ public interface AgentInterviewService {
      *
      * @param userId      用户ID
      * @param recordId    面试记录ID
-     * @param userMessage 用户输入的消息（回答文本）
+     * @param userMessage 用户输入的消息（回答文本），传 "__resume__" 恢复会话
      * @return 本轮 AI 的响应消息
      */
     AgentChatResponse agentChat(Long userId, Long recordId, String userMessage);
+
+    /**
+     * 中止 Agent 面试 — 计算已有评分后直接结束，不调 LLM
+     *
+     * @param userId   用户ID
+     * @param recordId 面试记录ID
+     * @return 包含平均分和结束消息
+     */
+    AgentChatResponse abortAgentInterview(Long userId, Long recordId);
 }

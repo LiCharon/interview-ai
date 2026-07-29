@@ -1,8 +1,10 @@
 package com.interviewai.service.impl;
 
+import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.interviewai.common.AgentState;
 import com.interviewai.common.BusinessException;
 import com.interviewai.common.ResultCode;
 import com.interviewai.dto.request.InterviewStartRequest;
@@ -82,9 +84,10 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         record.setQuestionCount(0);
         record.setMode("AGENT");
         record.setStatus("IN_PROGRESS");
+        record.setAgentState(AgentState.AWAITING_DECISION.name());
         record.setStartedAt(LocalDateTime.now());
         recordMapper.insert(record);
-        log.info("Subagent 面试创建: recordId={}", record.getId());
+        log.info("Subagent 面试创建: recordId={}, state={}", record.getId(), record.getAgentState());
 
         // 2. Orchestrator 决策 → 必然是 ASK_QUESTION
         JSONObject decision = runOrchestrator(0, 0, null, "START");
@@ -92,10 +95,12 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
                 decision.getStr("action"), decision.getStr("reason"));
 
         // 3. Interviewer 出第一题
+        transitionState(record, AgentState.AWAITING_DECISION, AgentState.EVALUATING);
         List<Map<String, Object>> chatHistory = new ArrayList<>();
         JSONObject questionResult = runInterviewer(record, "SAME", "", null, null, null, 0);
         InterviewQuestion q = saveQuestion(record.getId(), questionResult,
                 record.getQuestionCount() + 1);
+        transitionState(record, AgentState.EVALUATING, AgentState.AWAITING_ANSWER);
 
         // 4. 构建对话历史 + 响应
         record.setQuestionCount(record.getQuestionCount() + 1);
@@ -125,7 +130,23 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         if (!"AGENT".equals(record.getMode()))
             throw new BusinessException(ResultCode.BAD_REQUEST, "该面试不是Agent模式");
 
-        // 2. 加载对话历史并追加用户消息
+        // 1.5 状态机校验 —— 只有 AWAITING_ANSWER 状态才能提交回答
+        String currentState = record.getAgentState();
+        if (currentState != null && !AgentState.AWAITING_ANSWER.name().equals(currentState)) {
+            log.warn("非法状态提交回答: recordId={}, state={}", recordId, currentState);
+            throw new BusinessException(ResultCode.BAD_REQUEST,
+                    "当前状态不允许提交回答，请等待 AI 出题");
+        }
+
+        // 1.6 __resume__ — 恢复会话，返回当前题目不调 LLM
+        if ("__resume__".equals(userMessage)) {
+            return buildResumeResponse(record, recordId);
+        }
+
+        // 2. 状态切换: AWAITING_ANSWER → EVALUATING
+        transitionState(record, AgentState.AWAITING_ANSWER, AgentState.EVALUATING);
+
+        // 3. 加载对话历史并追加用户消息
         List<Map<String, Object>> chatHistory = loadChatHistory(record.getConversationHistory());
         saveChatMessage(chatHistory, "user", userMessage);
 
@@ -191,6 +212,9 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         saveChatMessage(chatHistory, "assistant",
                 buildScoreDisplay(currentQ, scoreResult, isFollowUp));
 
+        // 7.5 评分完成 → AWAITING_DECISION
+        transitionState(record, AgentState.EVALUATING, AgentState.AWAITING_DECISION);
+
         // 8. Orchestrator 再决策 → NEXT_QUESTION / FOLLOW_UP / FINISH
         decision = runOrchestrator(questionCount, followUpDepth,
                 totalScore.intValue(), "EVALUATED");
@@ -198,6 +222,7 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         log.info("Orchestrator 评分后决策: action={}, reason={}", action, decision.getStr("reason"));
 
         // 9. 执行决策
+        transitionState(record, AgentState.AWAITING_DECISION, AgentState.EVALUATING);
         switch (action) {
             case "FOLLOW_UP": {
                 if (followUpDepth >= MAX_FOLLOW_UP_DEPTH) {
@@ -215,6 +240,7 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
                     responseMessages.add(fuVO);
                     saveChatMessage(chatHistory, "assistant",
                             "🔍 追问：" + followUpResult.getStr("question"));
+                    transitionState(record, AgentState.EVALUATING, AgentState.AWAITING_ANSWER);
                     break;
                 }
             }
@@ -234,6 +260,7 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
                     ChatMessageVO qVO = buildQuestionVO(nq);
                     responseMessages.add(qVO);
                     saveChatMessage(chatHistory, "assistant", buildQuestionDisplay(nq));
+                    transitionState(record, AgentState.EVALUATING, AgentState.AWAITING_ANSWER);
                     break;
                 }
             }
@@ -434,6 +461,16 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
                 ? totalScore.divide(new BigDecimal(answeredCount), 1, RoundingMode.HALF_UP)
                 : BigDecimal.ZERO;
 
+        // 反思：汇总薄弱知识点（调用已有的 analyzeWeakTopics）
+        try {
+            String questionsJson = buildReportQuestionsJson(questions);
+            JSONArray weakTopics = aiService.analyzeWeakTopics(questionsJson);
+            record.setWeakTopicsJson(JSONUtil.toJsonStr(weakTopics));
+            log.info("薄弱点分析完成: recordId={}, topics={}", record.getId(), weakTopics.size());
+        } catch (Exception e) {
+            log.warn("薄弱点分析失败，跳过: recordId={}", record.getId(), e);
+        }
+
         // 生成报告
         String report;
         try {
@@ -448,10 +485,12 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         record.setReport(report);
         record.setTotalScore(avgScore);
         record.setStatus("COMPLETED");
+        record.setAgentState(AgentState.COMPLETED.name());
         record.setFinishedAt(LocalDateTime.now());
         recordMapper.updateById(record);
 
-        log.info("Subagent 面试结束: recordId={}, avgScore={}", record.getId(), avgScore);
+        log.info("Subagent 面试结束: recordId={}, avgScore={}, state=COMPLETED",
+                record.getId(), avgScore);
 
         ChatMessageVO vo = new ChatMessageVO();
         vo.setRole("assistant");
@@ -481,6 +520,95 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
             arr.add(item);
         }
         return arr.toString();
+    }
+
+    // ==================== 状态机 + 恢复 + 中止 ====================
+
+    /**
+     * 状态跳转 —— 白名单校验 + 立即持久化。
+     * 非法跳转直接抛异常，不依赖 LLM 判断。
+     */
+    private void transitionState(InterviewRecord record, AgentState from, AgentState to) {
+        String currentStateStr = record.getAgentState();
+        AgentState currentState = currentStateStr != null
+                ? AgentState.valueOf(currentStateStr) : null;
+
+        if (currentState != null && !currentState.canTransitionTo(to)) {
+            log.error("非法状态跳转: recordId={}, {} → {} (expected from {})",
+                    record.getId(), currentState, to, from);
+            throw new BusinessException(ResultCode.INTERNAL_ERROR,
+                    "面试状态异常，请刷新页面重试");
+        }
+        record.setAgentState(to.name());
+        recordMapper.updateById(record);
+        log.debug("状态跳转: recordId={}, {} → {}", record.getId(), from, to);
+    }
+
+    /**
+     * __resume__ 恢复 —— 不调 LLM，直接返回当前题目让用户继续
+     */
+    private AgentChatResponse buildResumeResponse(InterviewRecord record, Long recordId) {
+        List<InterviewQuestion> questions = questionMapper.selectList(
+                new LambdaQueryWrapper<InterviewQuestion>()
+                        .eq(InterviewQuestion::getRecordId, recordId)
+                        .orderByAsc(InterviewQuestion::getQuestionOrder));
+        InterviewQuestion currentQ = findCurrentQuestion(questions);
+
+        List<ChatMessageVO> messages = new ArrayList<>();
+        if (currentQ != null) {
+            if (currentQ.getFollowUpQuestion() != null && currentQ.getFollowUpAnswer() == null) {
+                messages.add(buildFollowUpVO(currentQ, currentQ.getFollowUpQuestion()));
+            } else if (currentQ.getUserAnswer() == null) {
+                messages.add(buildQuestionVO(currentQ));
+            }
+        }
+        log.info("resume 恢复会话: recordId={}, state={}", recordId, record.getAgentState());
+        return new AgentChatResponse(recordId, messages, record.getStatus(), record.getTotalScore());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public AgentChatResponse abortAgentInterview(Long userId, Long recordId) {
+        InterviewRecord record = recordMapper.selectById(recordId);
+        if (record == null) throw new BusinessException(ResultCode.INTERVIEW_NOT_FOUND);
+        if (!record.getUserId().equals(userId))
+            throw new BusinessException(ResultCode.INTERVIEW_NOT_BELONG);
+        if ("COMPLETED".equals(record.getStatus()))
+            throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
+
+        List<InterviewQuestion> questions = questionMapper.selectList(
+                new LambdaQueryWrapper<InterviewQuestion>()
+                        .eq(InterviewQuestion::getRecordId, recordId));
+
+        // 计算已有平均分（已评分的题目）
+        BigDecimal totalScore = BigDecimal.ZERO;
+        int answeredCount = 0;
+        for (InterviewQuestion q : questions) {
+            if (q.getScore() != null) {
+                totalScore = totalScore.add(q.getScore());
+                answeredCount++;
+            }
+        }
+        BigDecimal avgScore = answeredCount > 0
+                ? totalScore.divide(new BigDecimal(answeredCount), 1, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO;
+
+        record.setTotalScore(avgScore);
+        record.setStatus("COMPLETED");
+        record.setAgentState(AgentState.COMPLETED.name());
+        record.setFinishedAt(LocalDateTime.now());
+        record.setReport("面试已提前结束。完成了 " + answeredCount + " 题，平均分：" + avgScore);
+        recordMapper.updateById(record);
+
+        log.info("Agent 面试中止: recordId={}, answeredCount={}, avgScore={}",
+                recordId, answeredCount, avgScore);
+
+        ChatMessageVO vo = new ChatMessageVO();
+        vo.setRole("assistant");
+        vo.setActionType("finish_interview");
+        vo.setContent("面试已提前结束。完成了 " + answeredCount + " 题，平均分：" + avgScore + "分");
+        vo.setScore(avgScore);
+        return new AgentChatResponse(recordId, List.of(vo), "COMPLETED", avgScore);
     }
 
     // ==================== ChatMessageVO 构建方法 ====================

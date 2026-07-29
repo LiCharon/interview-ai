@@ -42,7 +42,7 @@ public class AgentInterviewController {
     }
 
     @PostMapping("/{recordId}/chat")
-    @Operation(summary = "Agent面试对话", description = "发送用户回答，AI自主决策下一步（评分/追问/出新题/结束）")
+    @Operation(summary = "Agent面试对话", description = "发送用户回答，AI自主决策下一步（评分/追问/出新题/结束）。传 {\"message\": \"__resume__\"} 可恢复中断的会话")
     @RateLimit(key = "agent_chat", count = 30, time = 1, timeUnit = java.util.concurrent.TimeUnit.MINUTES)
     public Result<AgentChatResponse> agentChat(HttpServletRequest request,
                                                 @PathVariable Long recordId,
@@ -53,6 +53,16 @@ public class AgentInterviewController {
             return Result.fail(400, "消息不能为空");
         }
         AgentChatResponse resp = agentInterviewService.agentChat(userId, recordId, message);
+        return Result.success(resp);
+    }
+
+    @PostMapping("/{recordId}/abort")
+    @Operation(summary = "中止Agent面试", description = "用户主动中止面试，计算已有评分后直接结束（不调LLM）")
+    @RateLimit(key = "agent_abort", count = 10, time = 1)
+    public Result<AgentChatResponse> abortInterview(HttpServletRequest request,
+                                                     @PathVariable Long recordId) {
+        Long userId = (Long) request.getAttribute("userId");
+        AgentChatResponse resp = agentInterviewService.abortAgentInterview(userId, recordId);
         return Result.success(resp);
     }
 }
