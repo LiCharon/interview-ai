@@ -176,7 +176,7 @@ public class EmbeddingService {
      * 长笔记（≥300字）AI 语义切分后逐块生成 embedding；
      * 短笔记保持整篇一个 embedding（兼容旧逻辑）。
      */
-    @Async
+    @Async("embeddingExecutor")
     public void generateAndSave(KnowledgeEntry entry) {
         String content = entry.getContent();
         if (content == null || content.trim().isEmpty()) {
