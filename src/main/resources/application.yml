@@ -27,7 +27,25 @@ mybatis-plus:
       logic-not-delete-value: 0
   configuration:
     map-underscore-to-camel-case: true
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+
+# 日志配置
+logging:
+  level:
+    root: INFO
+    com.interviewai: DEBUG
+    # 第三方包调回 WARN，避免刷屏
+    org.springframework: WARN
+    org.mybatis: WARN
+    io.netty: WARN
+    com.zaxxer.hikari: WARN
+  file:
+    name: logs/interview-ai.log
+  logback:
+    rollingpolicy:
+      max-file-size: 100MB
+      max-history: 30
+      total-size-cap: 3GB
 
 # Knife4j 接口文档配置
 knife4j:
@@ -44,7 +62,7 @@ jwt:
 deepseek:
   api-key: your-api-key-here
   base-url: https://api.deepseek.com
-  model: deepseek-v4-pro
+  model: deepseek-v4-flash
   timeout: 120000  # 超时时间，单位毫秒（v4-pro 推理模型需更长时间）
 
 # Tesseract OCR 配置（路径按环境设置，Windows 下默认值供参考）
