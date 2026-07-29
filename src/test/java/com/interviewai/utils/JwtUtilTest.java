@@ -106,10 +106,16 @@ class JwtUtilTest {
         void throwsSignatureErrorOnTamperedToken() {
             String token = jwtUtil.generateToken(1L, "zhangsan");
 
-            // 翻转最后一位字符模拟篡改
-            char last = token.charAt(token.length() - 1);
-            char flipped = (last == 'a') ? 'b' : 'a';
-            String tampered = token.substring(0, token.length() - 1) + flipped;
+            // JWT = header.payload.signature
+            // 改 signature 段中间的一个字符，保证仍为合法 Base64，
+            // 但签名必然不匹配 → 稳定触发 SignatureException
+            int lastDot = token.lastIndexOf('.');
+            // 选 signature 段靠中间位置（避免末尾可能是 padding 或刚好是合法 Base64 变种）
+            int tamperIdx = lastDot + 3;
+            char target = token.charAt(tamperIdx);
+            // 换成另一个合法 Base64 字符（Y ↔ Z 互换，肯定还在 Base64 字母表内）
+            char swapped = (target == 'Y') ? 'Z' : 'Y';
+            String tampered = token.substring(0, tamperIdx) + swapped + token.substring(tamperIdx + 1);
 
             assertThatThrownBy(() -> jwtUtil.validateToken(tampered))
                     .isInstanceOf(BusinessException.class)
