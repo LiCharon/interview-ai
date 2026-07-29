@@ -10,6 +10,7 @@ import com.interviewai.common.BusinessException;
 import com.interviewai.common.ResultCode;
 import com.interviewai.entity.ApiUsageLog;
 import com.interviewai.mapper.ApiUsageLogMapper;
+import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -71,6 +72,7 @@ public class DeepSeekClient {
      * @param temperature   温度 (0-2, 越低越确定)
      * @return AI 返回的文本
      */
+    @CircuitBreaker(name = "deepseekApi", fallbackMethod = "chatFallback")
     public String chat(String systemPrompt, String userPrompt, double temperature) {
         Map<String, Object> body = new HashMap<>();
 
@@ -154,6 +156,7 @@ public class DeepSeekClient {
      * @param onChunk      每收到一段文字就触发一次
      * @return 完整的 AI 回复文本
      */
+    @CircuitBreaker(name = "deepseekApi", fallbackMethod = "chatStreamFallback")
     public String chatStream(String systemPrompt, String userPrompt, double temperature,
                              Consumer<String> onChunk) {
         Map<String, Object> body = new HashMap<>();
@@ -269,6 +272,7 @@ public class DeepSeekClient {
      * @param temperature  温度 0-2
      * @return ToolCallResponse，包含 AI 的文字回复和/或工具调用
      */
+    @CircuitBreaker(name = "deepseekApi", fallbackMethod = "chatWithToolsFallback")
     public ToolCallResponse chatWithTools(List<Map<String, Object>> messages,
                                           List<Map<String, Object>> tools,
                                           double temperature) {
@@ -434,6 +438,46 @@ public class DeepSeekClient {
             case "discoverRelated":         return "DISCOVER";
             default:                        return "UNKNOWN";
         }
+    }
+
+    // ========== 熔断降级 ==========
+
+    /**
+     * chat() 熔断降级 — 连续失败后直接返回错误，不调用 API
+     */
+    @SuppressWarnings("unused")
+    private String chatFallback(String systemPrompt, String userPrompt, double temperature,
+                                 Throwable t) {
+        log.warn("DeepSeek API 熔断降级 (chat): {}", t.getMessage());
+        throw new BusinessException(ResultCode.AI_TIMEOUT,
+                "AI 服务暂时不可用，请稍后重试");
+    }
+
+    /**
+     * chatStream() 熔断降级
+     */
+    @SuppressWarnings("unused")
+    private String chatStreamFallback(String systemPrompt, String userPrompt, double temperature,
+                                       Consumer<String> onChunk, Throwable t) {
+        log.warn("DeepSeek API 熔断降级 (chatStream): {}", t.getMessage());
+        // 推送一条错误提示给前端
+        try {
+            onChunk.accept("[AI 服务暂时不可用，请稍后重试]");
+        } catch (Exception ignored) { /* ignore */ }
+        throw new BusinessException(ResultCode.AI_TIMEOUT,
+                "AI 服务暂时不可用，请稍后重试");
+    }
+
+    /**
+     * chatWithTools() 熔断降级
+     */
+    @SuppressWarnings("unused")
+    private ToolCallResponse chatWithToolsFallback(List<Map<String, Object>> messages,
+                                                    List<Map<String, Object>> tools,
+                                                    double temperature, Throwable t) {
+        log.warn("DeepSeek API 熔断降级 (chatWithTools): {}", t.getMessage());
+        throw new BusinessException(ResultCode.AI_TIMEOUT,
+                "AI 服务暂时不可用，请稍后重试");
     }
 
     // ========== 内部类 ==========

@@ -84,3 +84,24 @@ management:
     health:
       show-details: always   # 显示 DB/Redis/Disk 子检查详情
       show-components: always
+  metrics:
+    export:
+      resilience4j:
+        enabled: true        # 暴露熔断器指标给 /actuator/metrics
+
+# Resilience4j 熔断器配置
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10           # 看最近 10 次调用
+        failure-rate-threshold: 50        # 失败率 > 50% 触发熔断
+        wait-duration-in-open-state: 30s  # 熔断后等 30 秒再试探
+        permitted-calls-in-half-open-state: 2  # 半开时放 2 个请求探路
+        automatic-transition-from-open-to-half-open-enabled: true
+    instances:
+      deepseekApi:
+        base-config: default
+      siliconflowApi:
+        base-config: default
