@@ -1,5 +1,6 @@
 package com.interviewai.controller;
 
+import com.interviewai.annotation.RateLimit;
 import com.interviewai.common.Result;
 import com.interviewai.dto.request.CreateKnowledgeRequest;
 import com.interviewai.dto.request.UpdateKnowledgeRequest;
@@ -24,6 +25,7 @@ import javax.validation.constraints.Min;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 个人知识库控制器
@@ -95,6 +97,8 @@ public class KnowledgeController {
         return Result.success("笔记已删除", null);
     }
 
+    @RateLimit(key = "knowledge_search", count = 30, time = 1, timeUnit = TimeUnit.DAYS,
+               message = "今日 AI 搜索次数已用完，请明天再试")
     @GetMapping("/rag-search")
     @Operation(summary = "RAG 语义搜索", description = "用 Embedding 向量做语义相似度搜索，返回最相关的笔记")
     public Result<List<KnowledgeVO>> ragSearch(
@@ -113,6 +117,8 @@ public class KnowledgeController {
         return Result.success(null);
     }
 
+    @RateLimit(key = "knowledge_search", count = 30, time = 1, timeUnit = TimeUnit.DAYS,
+               message = "今日 AI 搜索次数已用完，请明天再试")
     @GetMapping("/rag-search/ai")
     @Operation(summary = "RAG 语义搜索 + AI 总结", description = "用 Embedding 做语义搜索，AI 生成搜索总结（Markdown）")
     public Result<Object> ragSearchWithAi(
@@ -124,6 +130,8 @@ public class KnowledgeController {
 
     // ==================== 混合检索（BM25 + 向量 + Reranker） ====================
 
+    @RateLimit(key = "knowledge_search", count = 30, time = 1, timeUnit = TimeUnit.DAYS,
+               message = "今日 AI 搜索次数已用完，请明天再试")
     @GetMapping("/hybrid-search")
     @Operation(summary = "混合检索", description = "BM25 关键词 + Embedding 向量 → 合并去重 → Reranker 精排，返回 Top K 结果")
     public Result<List<KnowledgeVO>> hybridSearch(
@@ -133,6 +141,8 @@ public class KnowledgeController {
         return Result.success(hybridSearchService.hybridSearch(keyword, userId, topK));
     }
 
+    @RateLimit(key = "knowledge_eval", count = 10, time = 1, timeUnit = TimeUnit.DAYS,
+               message = "评估接口每日限 10 次")
     @GetMapping("/search-compare")
     @Operation(summary = "三路检索对比", description = "同时返回 BM25 / 向量 / 混合 三路检索结果 + 耗时统计，用于评估检索质量")
     public Result<Object> searchCompare(
@@ -142,6 +152,8 @@ public class KnowledgeController {
         return Result.success(hybridSearchService.searchCompare(keyword, userId, topK));
     }
 
+    @RateLimit(key = "knowledge_eval", count = 10, time = 1, timeUnit = TimeUnit.DAYS,
+               message = "评估接口每日限 10 次")
     @GetMapping("/eval-recall")
     @Operation(summary = "检索质量评估", description = "基于标注数据集计算三路检索的 recall@K 和 MRR")
     public Result<Object> evalRecall(
@@ -151,6 +163,8 @@ public class KnowledgeController {
         return Result.success(hybridSearchService.evalRecall(userId, evalGroup, topK));
     }
 
+    @RateLimit(key = "knowledge_eval", count = 10, time = 1, timeUnit = TimeUnit.DAYS,
+               message = "评估接口每日限 10 次")
     @GetMapping("/eval-ragas")
     @Operation(summary = "RAGAS 四维评估",
             description = "基于标注数据集，从 Faithfulness / AnswerRelevancy / ContextPrecision / ContextRecall "
@@ -196,6 +210,8 @@ public class KnowledgeController {
         return Result.success(knowledgeService.getPublicDetail(id));
     }
 
+    @RateLimit(key = "knowledge_repair", count = 5, time = 1, timeUnit = TimeUnit.DAYS,
+               message = "修复接口每日限 5 次")
     @PostMapping("/repair-embeddings")
     @Operation(summary = "修复缺失的 Embedding", description = "为所有缺失 embedding 向量的笔记重新生成向量")
     public Result<String> repairEmbeddings(
@@ -204,6 +220,8 @@ public class KnowledgeController {
         return Result.success("正在后台为 " + count + " 条笔记生成向量，请稍后刷新页面验证");
     }
 
+    @RateLimit(key = "knowledge_debug", count = 10, time = 1, timeUnit = TimeUnit.DAYS,
+               message = "调试接口每日限 10 次")
     @PostMapping("/{id}/sync-embed")
     @Operation(summary = "同步生成 Embedding（调试用）", description = "直接调用硅基流动生成向量并返回结果，用于排查问题")
     public Result<Object> syncEmbed(
