@@ -14,6 +14,15 @@ spring:
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: Asia/Shanghai
     default-property-inclusion: non_null
+  # HikariCP 连接池（覆盖 Spring Boot 默认值）
+  datasource:
+    hikari:
+      maximum-pool-size: 30              # 默认 10，不够
+      minimum-idle: 5                    # 闲时保持 5 个
+      connection-timeout: 3000           # 等连接超 3 秒抛异常
+      idle-timeout: 600000               # 10 分钟不用的连接回收
+      max-lifetime: 1800000              # 连接最大存活 30 分钟
+      leak-detection-threshold: 10000    # 连接持有超 10 秒告警
 
 # MyBatis-Plus 配置
 mybatis-plus:
