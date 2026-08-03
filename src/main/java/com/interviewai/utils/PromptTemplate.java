@@ -558,4 +558,77 @@ public class PromptTemplate {
 
         return sb.toString();
     }
+
+    // ==================== 合成候选人 + 评测 Judge（离线评测闭环 ①） ====================
+
+    /** 合成候选人 — 系统提示词 */
+    public static String buildCandidateSystemPrompt() {
+        return "你是一名正在参加 Java 技术面试的求职候选人，正在进行真实场景的现场作答。" +
+                "请以第一人称口语化地回答面试官的问题，像真正在面试现场说话。" +
+                "不要用 markdown 格式，不要加『你好面试官』之类的寒暄，直接进入回答内容。";
+    }
+
+    /** 合成候选人 — 用户提示词（按质量档位模拟作答） */
+    public static String buildCandidateUserPrompt(String question, String expectedPointsJson,
+                                                  String tierName, String tierInstruction,
+                                                  String position, String difficulty) {
+        return "【面试岗位】" + position + "\n" +
+                "【题目难度】" + difficulty + "\n\n" +
+                "【面试题目】\n" + question + "\n\n" +
+                "【题目期望得分点】\n" + (expectedPointsJson != null ? expectedPointsJson : "无") + "\n\n" +
+                "【你的作答水平设定】" + tierName + "：" + tierInstruction + "\n\n" +
+                "请直接输出你的回答（150-400字）。";
+    }
+
+    /** 追问相关性 judge — 系统提示词 */
+    public static String buildFollowUpRelevanceJudgeSystemPrompt() {
+        return "你是面试质量评测员，评估一次面试中面试官追问的质量。\n" +
+                "一次好的追问应满足：\n" +
+                "1. 针对性（占60分）：追问与候选人回答内容直接相关，是对回答中薄弱点或可深挖点的展开，而非与回答无关的泛泛问题\n" +
+                "2. 追问价值（占40分）：追问能探测更深的理解，或引导候选人补全缺失的关键点\n" +
+                "完全不相关的追问给 0-20 分。\n" +
+                "请返回严格 JSON：{\"score\": 数值, \"reason\": \"一句话理由\"}，不要有其他文字。";
+    }
+
+    /** 追问相关性 judge — 用户提示词 */
+    public static String buildFollowUpRelevanceJudgeUserPrompt(String originalQuestion, String userAnswer,
+                                                               String evaluatorFeedback, String suggestion,
+                                                               String followUpQuestion) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("请评估下面这条追问的质量：\n\n");
+        sb.append("【原题】").append(originalQuestion).append("\n\n");
+        sb.append("【候选人回答】").append(truncateText(userAnswer, 600)).append("\n\n");
+        sb.append("【评分官反馈】").append(evaluatorFeedback != null && !evaluatorFeedback.isEmpty() ? evaluatorFeedback : "无").append("\n\n");
+        sb.append("【评分官建议的追问方向】").append(suggestion != null && !suggestion.isEmpty() ? suggestion : "无").append("\n\n");
+        sb.append("【面试官实际追问】").append(followUpQuestion).append("\n\n");
+        sb.append("返回 JSON：{\"score\": 0-100, \"reason\": \"一句话理由\"}。");
+        return sb.toString();
+    }
+
+    /** JD 匹配 judge — 系统提示词 */
+    public static String buildJdMatchJudgeSystemPrompt() {
+        return "你是面试质量评测员，评估面试官所出题目与岗位JD的匹配程度。\n" +
+                "判断标准：题目考察的技能点若命中 JD 中的任一关键任职要求（技术栈、能力项、职责），即为匹配，给高分；\n" +
+                "与 JD 完全无关的通用题给低分。\n" +
+                "评分 0-100。请返回严格 JSON 数组，按输入题目顺序一一对应，每个元素：{\"idx\": 题目序号, \"score\": 数值}，不要有其他文字。";
+    }
+
+    /** JD 匹配 judge — 用户提示词 */
+    public static String buildJdMatchJudgeUserPrompt(String jdContent, String position, List<String> questions) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("【岗位】").append(position).append("\n\n");
+        sb.append("【岗位JD】\n").append(jdContent).append("\n\n");
+        sb.append("【面试官出的题目】\n");
+        for (int i = 0; i < questions.size(); i++) {
+            sb.append(i).append(". ").append(truncateText(questions.get(i), 300)).append("\n");
+        }
+        sb.append("\n请逐题评估与JD的匹配度，返回 JSON 数组：[{\"idx\":0,\"score\":90},...]");
+        return sb.toString();
+    }
+
+    /** 截断长文本，超过 maxLen 时补省略号 */
+    private static String truncateText(String s, int maxLen) {
+        if (s == null) return "";
+        return s.length() > maxLen ? s.substring(0, maxLen) + "..." : s;
+    }
 }

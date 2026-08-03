@@ -485,6 +485,9 @@ public class DeepSeekClient {
             case "generateReverseQuestions":return "RAGAS_EVAL";
             case "analyzeWeakTopics":       return "WEAK_TOPICS";
             case "discoverRelated":         return "DISCOVER";
+            case "generateAnswer":          return "AGENT_CANDIDATE";
+            case "scoreFollowUpRelevance":  return "EVAL_FOLLOWUP_REL";
+            case "scoreJdMatchBatch":       return "EVAL_JD_MATCH";
             default:                        return "UNKNOWN";
         }
     }
