@@ -329,17 +329,20 @@ public class PromptTemplate {
 
     // ==================== Interviewer — 出题 Agent (temperature 0.7) ====================
 
-    /** Interviewer 系统提示词 */
+    /** Interviewer 系统提示词（jdContent：岗位 JD，用于 JD_GAP 缺口出题；空则视为未提供） */
     public static String buildInterviewerSystemPrompt(String position, String company,
-                                                       String difficulty, String resumeContent) {
+                                                       String difficulty, String resumeContent,
+                                                       String jdContent) {
         return "你是一名资深面试官，拥有丰富招聘经验。\n" +
                 "面试岗位：" + position + "\n" +
                 (company != null && !company.isEmpty() ? "目标公司：" + company + "\n" : "") +
                 "面试难度：" + difficulty + "\n\n" +
                 "## 候选人简历\n" + (resumeContent != null && !resumeContent.isEmpty() ? resumeContent : "未提供") + "\n\n" +
+                "## 岗位JD\n" + (jdContent != null && !jdContent.isEmpty() ? jdContent : "未提供") + "\n\n" +
                 "## 出题原则\n" +
                 "- 题目必须针对简历个性化设计，不要出通用模板题\n" +
                 "- 覆盖多种题型：RESUME_DEEP_DIVE(项目深挖)、TECH_BASIC(技术基础)、BEHAVIOR(行为面试)、JD_GAP(JD缺口)\n" +
+                "- JD_GAP 题型：对照【岗位JD】与简历的差异出题，重点考察岗位要求但简历未体现的能力，而非简历已写的内容\n" +
                 "- 每道题含3-5个明确得分点\n" +
                 "- 追问需针对回答中的薄弱点或闪光点，挖掘更深层理解\n" +
                 "- 总题量控制在4-8道（含追问）\n\n" +

@@ -420,7 +420,8 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
                                        int followUpDepth) {
         String systemPrompt = PromptTemplate.buildInterviewerSystemPrompt(
                 record.getPosition(), record.getCompany(),
-                record.getDifficulty(), record.getResumeContent());
+                record.getDifficulty(), record.getResumeContent(),
+                record.getJdContent());
 
         String userPrompt;
         if (followUpOriginalQuestion != null) {
