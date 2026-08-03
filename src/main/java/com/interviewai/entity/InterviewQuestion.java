@@ -60,6 +60,9 @@ public class InterviewQuestion {
     /** 追问回答时间 */
     private LocalDateTime followUpAnsweredAt;
 
+    /** 完整追问链 (JSON数组) [{question,answer,score,feedback},...] — Agent 模式第 2 层起写入 */
+    private String followUps;
+
     /** 题号 */
     private Integer questionOrder;
 

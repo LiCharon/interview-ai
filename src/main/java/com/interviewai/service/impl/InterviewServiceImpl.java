@@ -387,6 +387,7 @@ public class InterviewServiceImpl implements InterviewService {
                         .feedback(q.getFeedback())
                         .supplement(q.getSupplement())
                         .followUpQuestion(q.getFollowUpQuestion())
+                        .followUps(q.getFollowUps())
                         .build())
                 .collect(Collectors.toList());
 

@@ -89,5 +89,8 @@ public class InterviewDetailVO {
 
         @Schema(description = "AI追问")
         private String followUpQuestion;
+
+        @Schema(description = "完整追问链 (JSON数组)，含第2层及后续")
+        private String followUps;
     }
 }

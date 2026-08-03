@@ -49,15 +49,15 @@
                 </div>
                 <div class="score-breakdown">
                   <div class="score-item">
-                    <span class="score-dim">正确性</span>
+                    <span class="score-dim">{{ dimLabel(msg, 0) }}</span>
                     <el-progress :percentage="pct(msg.correctness, 40)" :color="barColor(msg.correctness, 40)" :stroke-width="8" />
                   </div>
                   <div class="score-item">
-                    <span class="score-dim">深度</span>
+                    <span class="score-dim">{{ dimLabel(msg, 1) }}</span>
                     <el-progress :percentage="pct(msg.depth, 30)" :color="barColor(msg.depth, 30)" :stroke-width="8" />
                   </div>
                   <div class="score-item">
-                    <span class="score-dim">表达</span>
+                    <span class="score-dim">{{ dimLabel(msg, 2) }}</span>
                     <el-progress :percentage="pct(msg.expression, 30)" :color="barColor(msg.expression, 30)" :stroke-width="8" />
                   </div>
                 </div>
@@ -130,7 +130,7 @@ import { useRouter, useRoute, onBeforeRouteLeave } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
 import { marked } from 'marked'
-import { startAgentInterview, agentChat, getInterviewDetail } from '../api/interview'
+import { startAgentInterview, agentChat, agentChatStream, getInterviewDetail } from '../api/interview'
 
 const router = useRouter()
 const route = useRoute()
@@ -145,6 +145,7 @@ const showEndDialog = ref(false)
 const interviewStatus = ref('IN_PROGRESS')
 const questionCount = ref(0)
 const detail = reactive({ position: '', company: '' })
+const questionTypes = ref({}) // questionId → questionType，评分消息按题型显示维度
 
 const chatAreaRef = ref(null)
 
@@ -202,14 +203,17 @@ onMounted(async () => {
   }
 })
 
+function handleChatMessage(msg) {
+  if (msg.actionType === 'ask_question') {
+    questionCount.value++
+    if (msg.questionId) questionTypes.value[msg.questionId] = msg.questionType
+  }
+  messages.value.push(msg)
+}
+
 function processResponse(data) {
   if (data.messages) {
-    for (const msg of data.messages) {
-      if (msg.actionType === 'ask_question') {
-        questionCount.value++
-      }
-      messages.value.push(msg)
-    }
+    for (const msg of data.messages) handleChatMessage(msg)
   }
   interviewStatus.value = data.status || 'IN_PROGRESS'
   if (data.status === 'COMPLETED') {
@@ -222,7 +226,8 @@ function processResponse(data) {
   }
 }
 
-async function handleSend() {
+// 发送回答：SSE 流式，评分/出题/结束逐条到达（延迟人感大降）
+function handleSend() {
   const text = inputText.value.trim()
   if (!text || sending.value) return
 
@@ -230,17 +235,32 @@ async function handleSend() {
   inputText.value = ''
   sending.value = true
 
-  try {
-    const res = await agentChat(recordId.value, text)
-    if (res.data) {
-      processResponse(res.data)
-    }
-  } catch {
-    ElMessage.error('AI 响应失败，请重试')
-  } finally {
-    sending.value = false
-    await scrollToBottom()
-  }
+  agentChatStream(recordId.value, text,
+    // message 事件：单条 AI 消息（评分→出题/追问/结束）
+    (msg) => {
+      handleChatMessage(msg)
+      scrollToBottom()
+    },
+    // status 事件：本轮结束
+    (status) => {
+      interviewStatus.value = status.status || 'IN_PROGRESS'
+      if (status.totalScore != null) {
+        messages.value.push({
+          role: 'assistant',
+          content: `面试结束！综合评分：${status.totalScore}分`,
+          actionType: 'finish_interview',
+          score: status.totalScore
+        })
+      }
+      sending.value = false
+      scrollToBottom()
+    },
+    // error 事件
+    (err) => {
+      ElMessage.error(err.message || 'AI 响应失败，请重试')
+      sending.value = false
+      scrollToBottom()
+    })
 }
 
 function handleEndConfirm() {
@@ -318,6 +338,14 @@ function scoreClass(score) {
   if (score >= 80) return 'score-high'
   if (score >= 60) return 'score-mid'
   return 'score-low'
+}
+
+// BEHAVIOR 行为题评 结构/具体性/反思，其他题型评 正确性/深度/表达
+function dimLabel(msg, idx) {
+  if (questionTypes.value[msg.questionId] === 'BEHAVIOR') {
+    return ['结构', '具体性', '反思'][idx]
+  }
+  return ['正确性', '深度', '表达'][idx]
 }
 
 function pct(val, max) {

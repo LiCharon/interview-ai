@@ -75,6 +75,17 @@
           <strong>补充知识点：</strong><br />{{ showDetail.supplement }}
         </div>
         <div v-if="showDetail && !showDetail.feedback" style="color:var(--color-text-secondary)">暂无反馈</div>
+        <el-divider v-if="parsedFollowUps.length" />
+        <div v-if="parsedFollowUps.length">
+          <strong>追问链：</strong>
+          <div v-for="(fu, i) in parsedFollowUps" :key="i" class="follow-up-item">
+            <div class="fu-question">🔍 第{{ i + 1 }}层追问：{{ fu.question }}</div>
+            <div v-if="fu.answer" class="fu-answer">答：{{ fu.answer }}</div>
+            <div v-else class="fu-answer fu-pending">未回答</div>
+            <div v-if="fu.score != null" class="fu-score">得分：{{ fu.score }}分</div>
+            <div v-if="fu.feedback" class="fu-feedback">反馈：{{ fu.feedback }}</div>
+          </div>
+        </div>
       </el-dialog>
 
       <div style="display:flex;gap:12px;margin-top:20px">
@@ -120,6 +131,11 @@ const renderedReport = computed(() => {
   return marked.parse(detail.value.report)
 })
 
+const parsedFollowUps = computed(() => {
+  if (!showDetail.value?.followUps) return []
+  try { return JSON.parse(showDetail.value.followUps) } catch { return [] }
+})
+
 onMounted(async () => {
   try {
     const res = await getInterviewDetail(route.params.id)
@@ -158,4 +174,11 @@ function scoreClass(s) {
 }
 .stat-value { font-size: 28px; font-weight: 700; }
 .stat-label { font-size: var(--text-xs); color: var(--color-text-secondary); margin-top: var(--space-xs); }
+
+.follow-up-item { margin-top: 10px; padding: 10px 12px; background: #ecf5ff; border-radius: 6px; }
+.fu-question { font-weight: 600; color: #303133; }
+.fu-answer { margin-top: 4px; color: var(--color-text-secondary); font-size: 13px; }
+.fu-pending { color: #e6a23c; }
+.fu-score { margin-top: 4px; font-weight: 600; color: #409eff; }
+.fu-feedback { margin-top: 4px; color: var(--color-text-secondary); font-size: 13px; }
 </style>

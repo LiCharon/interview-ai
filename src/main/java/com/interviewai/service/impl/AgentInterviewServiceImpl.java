@@ -21,6 +21,7 @@ import com.interviewai.utils.PromptTemplate;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import javax.annotation.Resource;
 import java.math.BigDecimal;
@@ -30,6 +31,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /**
  * Agent 模式面试实现 — Subagent 协同架构
@@ -89,20 +92,15 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         recordMapper.insert(record);
         log.info("Subagent 面试创建: recordId={}, state={}", record.getId(), record.getAgentState());
 
-        // 2. Orchestrator 决策 → 必然是 ASK_QUESTION
-        JSONObject decision = runOrchestrator(0, 0, null, "START");
-        log.info("Orchestrator 决策: action={}, reason={}",
-                decision.getStr("action"), decision.getStr("reason"));
-
-        // 3. Interviewer 出第一题
+        // 2. Interviewer 出第一题（面试刚开始，无需 Orchestrator 决策，直接出题）
         transitionState(record, AgentState.AWAITING_DECISION, AgentState.EVALUATING);
         List<Map<String, Object>> chatHistory = new ArrayList<>();
-        JSONObject questionResult = runInterviewer(record, "SAME", "", null, null, null, 0);
+        JSONObject questionResult = runInterviewer(record, "SAME", "", null, null, null, null, 0);
         InterviewQuestion q = saveQuestion(record.getId(), questionResult,
                 record.getQuestionCount() + 1);
         transitionState(record, AgentState.EVALUATING, AgentState.AWAITING_ANSWER);
 
-        // 4. 构建对话历史 + 响应
+        // 3. 构建对话历史 + 响应
         record.setQuestionCount(record.getQuestionCount() + 1);
         recordMapper.updateById(record);
 
@@ -121,28 +119,30 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
     @Transactional(rollbackFor = Exception.class)
     public AgentChatResponse agentChat(Long userId, Long recordId, String userMessage) {
         // 1. 校验
-        InterviewRecord record = recordMapper.selectById(recordId);
-        if (record == null) throw new BusinessException(ResultCode.INTERVIEW_NOT_FOUND);
-        if (!record.getUserId().equals(userId))
-            throw new BusinessException(ResultCode.INTERVIEW_NOT_BELONG);
-        if ("COMPLETED".equals(record.getStatus()))
-            throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
-        if (!"AGENT".equals(record.getMode()))
-            throw new BusinessException(ResultCode.BAD_REQUEST, "该面试不是Agent模式");
-
-        // 1.5 状态机校验 —— 只有 AWAITING_ANSWER 状态才能提交回答
-        String currentState = record.getAgentState();
-        if (currentState != null && !AgentState.AWAITING_ANSWER.name().equals(currentState)) {
-            log.warn("非法状态提交回答: recordId={}, state={}", recordId, currentState);
-            throw new BusinessException(ResultCode.BAD_REQUEST,
-                    "当前状态不允许提交回答，请等待 AI 出题");
-        }
+        InterviewRecord record = validateAgentChat(userId, recordId, userMessage);
 
         // 1.6 __resume__ — 恢复会话，返回当前题目不调 LLM
         if ("__resume__".equals(userMessage)) {
             return buildResumeResponse(record, recordId);
         }
 
+        // 2-10. 执行一轮 Agent 对话（评分→决策→出题/追问/结束），消息收集到 List
+        List<ChatMessageVO> messages = new ArrayList<>();
+        runAgentTurn(record, recordId, userMessage, messages::add);
+
+        return new AgentChatResponse(recordId, messages, record.getStatus(),
+                record.getTotalScore());
+    }
+
+    /**
+     * 执行一轮 Agent 对话：评分 → Orchestrator 决策 → 出题/追问/结束。
+     * 每产生一条展示消息立即通过 sink 推送（同步版收集到 List，SSE 版逐个发送）。
+     * <p>
+     * 注意：SSE 异步线程无法使用代理事务，故每一步 DB 操作即时落库（updateById 立即持久化），
+     * 中途失败不产生脏状态；同步版由调用方 @Transactional 保证整体原子性。
+     */
+    private void runAgentTurn(InterviewRecord record, Long recordId, String userMessage,
+                              Consumer<ChatMessageVO> messageSink) {
         // 2. 状态切换: AWAITING_ANSWER → EVALUATING
         transitionState(record, AgentState.AWAITING_ANSWER, AgentState.EVALUATING);
 
@@ -167,12 +167,25 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
             currentQ.setQuestionOrder(questions.size() + 1);
             currentQ.setUserAnswer(userMessage);
             questionMapper.insert(currentQ);
-        } else if (currentQ.getFollowUpQuestion() != null
-                && currentQ.getFollowUpAnswer() == null) {
-            currentQ.setFollowUpAnswer(userMessage);
-            questionMapper.updateById(currentQ);
         } else {
-            currentQ.setUserAnswer(userMessage);
+            String pendingFollowUp = getCurrentFollowUpQuestion(currentQ);
+            if (pendingFollowUp != null) {
+                // 追问回答：写入追问链对应层（第 1 层镜像旧列，兼容 pipeline 与旧数据）
+                List<JSONObject> followUps = loadFollowUps(currentQ);
+                if (followUps.isEmpty()) {
+                    // 旧数据：第 1 层追问只存旧列
+                    currentQ.setFollowUpAnswer(userMessage);
+                } else {
+                    JSONObject fu = followUps.get(followUps.size() - 1);
+                    fu.set("answer", userMessage);
+                    saveFollowUps(currentQ, followUps);
+                    if (followUps.size() == 1) {
+                        currentQ.setFollowUpAnswer(userMessage);
+                    }
+                }
+            } else {
+                currentQ.setUserAnswer(userMessage);
+            }
             questionMapper.updateById(currentQ);
         }
 
@@ -180,24 +193,45 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         int questionCount = questions.size();
         int followUpDepth = countFollowUpDepth(currentQ);
 
-        // 5. Orchestrator 决策 → 必然是 EVALUATE
-        JSONObject decision = runOrchestrator(questionCount, followUpDepth, null, "USER_ANSWERED");
-        log.info("Orchestrator 决策: {}", decision.getStr("action"));
-
-        // 6. Evaluator 评分
-        boolean isFollowUp = currentQ.getFollowUpQuestion() != null
-                && currentQ.getFollowUpAnswer() != null;
-        String answer = isFollowUp ? currentQ.getFollowUpAnswer() : currentQ.getUserAnswer();
-        String questionText = isFollowUp ? currentQ.getFollowUpQuestion() : currentQ.getQuestion();
+        // 5. Evaluator 评分（用户已回答，直接评分，无需 Orchestrator 决策）
+        // 判定本次回答落在追问链哪一层：链上最后一项已答 → 该层；否则第 1 层旧列镜像已答 → 第 1 层；否则主回答
+        List<JSONObject> followUps = loadFollowUps(currentQ);
+        int followUpIndex = -1; // -1 = 主回答
+        if (!followUps.isEmpty() && followUps.get(followUps.size() - 1).getStr("answer") != null) {
+            followUpIndex = followUps.size() - 1;
+        } else if (currentQ.getFollowUpQuestion() != null && currentQ.getFollowUpAnswer() != null) {
+            followUpIndex = 0;
+        }
+        boolean isFollowUp = followUpIndex >= 0;
+        String answer;
+        String questionText;
+        if (isFollowUp) {
+            JSONObject fu = followUps.isEmpty() ? null
+                    : followUps.get(Math.min(followUpIndex, followUps.size() - 1));
+            questionText = fu != null ? fu.getStr("question") : currentQ.getFollowUpQuestion();
+            answer = fu != null ? fu.getStr("answer") : currentQ.getFollowUpAnswer();
+        } else {
+            questionText = currentQ.getQuestion();
+            answer = currentQ.getUserAnswer();
+        }
         JSONObject scoreResult = runEvaluator(questionText,
-                currentQ.getExpectedPoints(), answer, isFollowUp);
+                currentQ.getExpectedPoints(), answer, isFollowUp,
+                currentQ.getQuestionType());
 
-        // 7. 更新题目评分
+        // 7. 更新题目评分（追问评分写入链上对应层，第 1 层镜像旧列）
         BigDecimal totalScore = new BigDecimal(scoreResult.getInt("total_score"));
         if (isFollowUp) {
-            currentQ.setFollowUpScore(totalScore);
-            currentQ.setFollowUpFeedback(scoreResult.getStr("feedback"));
-            currentQ.setFollowUpAnsweredAt(LocalDateTime.now());
+            if (!followUps.isEmpty()) {
+                JSONObject fu = followUps.get(Math.min(followUpIndex, followUps.size() - 1));
+                fu.set("score", totalScore.intValue());
+                fu.set("feedback", scoreResult.getStr("feedback"));
+                saveFollowUps(currentQ, followUps);
+            }
+            if (followUpIndex == 0) {
+                currentQ.setFollowUpScore(totalScore);
+                currentQ.setFollowUpFeedback(scoreResult.getStr("feedback"));
+                currentQ.setFollowUpAnsweredAt(LocalDateTime.now());
+            }
         } else {
             currentQ.setScore(totalScore);
             currentQ.setScoreBreakdown(JSONUtil.toJsonStr(scoreResult));
@@ -207,73 +241,69 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         }
         questionMapper.updateById(currentQ);
 
-        List<ChatMessageVO> responseMessages = new ArrayList<>();
-        responseMessages.add(buildScoreVO(currentQ, scoreResult, isFollowUp));
+        messageSink.accept(buildScoreVO(currentQ, scoreResult, isFollowUp));
         saveChatMessage(chatHistory, "assistant",
                 buildScoreDisplay(currentQ, scoreResult, isFollowUp));
 
         // 7.5 评分完成 → AWAITING_DECISION
         transitionState(record, AgentState.EVALUATING, AgentState.AWAITING_DECISION);
 
-        // 8. Orchestrator 再决策 → NEXT_QUESTION / FOLLOW_UP / FINISH
-        decision = runOrchestrator(questionCount, followUpDepth,
-                totalScore.intValue(), "EVALUATED");
+        // 8. Orchestrator 决策 → NEXT_QUESTION / FOLLOW_UP / FINISH（基于内容评估）
+        JSONObject followUpAssessment = scoreResult.getJSONObject("follow_up_assessment");
+        JSONObject decision = runOrchestrator(questionCount, followUpDepth,
+                totalScore.intValue(), "EVALUATED", followUpAssessment);
         String action = decision.getStr("action");
-        log.info("Orchestrator 评分后决策: action={}, reason={}", action, decision.getStr("reason"));
+        log.info("Orchestrator 评分后决策: action={}, reason={}, followUpAssessment={}",
+                action, decision.getStr("reason"), followUpAssessment);
 
-        // 9. 执行决策
+        // 9. 决策修正 —— 硬约束由代码保证，不依赖 LLM（最少题量/追问上限/总轮次上限）
+        action = resolveAction(action, questionCount, followUpDepth);
+
+        // 10. 执行决策
         transitionState(record, AgentState.AWAITING_DECISION, AgentState.EVALUATING);
         switch (action) {
             case "FOLLOW_UP": {
-                if (followUpDepth >= MAX_FOLLOW_UP_DEPTH) {
-                    log.warn("Orchestrator 返回 FOLLOW_UP 但已达上限，强制 NEXT_QUESTION");
-                    action = "NEXT_QUESTION";
-                    // fall through to NEXT_QUESTION
-                } else {
-                    JSONObject followUpResult = runInterviewer(record, "SAME", "",
-                            currentQ.getQuestion(), answer,
-                            scoreResult.getStr("feedback"), followUpDepth + 1);
+                JSONObject followUpResult = runInterviewer(record, "SAME", "",
+                        currentQ.getQuestion(), answer,
+                        scoreResult.getStr("feedback"),
+                        followUpAssessment != null ? followUpAssessment.getStr("suggestion") : null,
+                        followUpDepth + 1);
+                // 追问链追加一层；第 1 层镜像旧列（兼容 pipeline 与 resume 逻辑）
+                List<JSONObject> chain = loadFollowUps(currentQ);
+                JSONObject fu = new JSONObject();
+                fu.set("question", followUpResult.getStr("question"));
+                chain.add(fu);
+                saveFollowUps(currentQ, chain);
+                if (chain.size() == 1) {
                     currentQ.setFollowUpQuestion(followUpResult.getStr("question"));
-                    questionMapper.updateById(currentQ);
-
-                    ChatMessageVO fuVO = buildFollowUpVO(currentQ, followUpResult.getStr("question"));
-                    responseMessages.add(fuVO);
-                    saveChatMessage(chatHistory, "assistant",
-                            "🔍 追问：" + followUpResult.getStr("question"));
-                    transitionState(record, AgentState.EVALUATING, AgentState.AWAITING_ANSWER);
-                    break;
                 }
+                questionMapper.updateById(currentQ);
+
+                messageSink.accept(buildFollowUpVO(currentQ, followUpResult.getStr("question")));
+                saveChatMessage(chatHistory, "assistant",
+                        "🔍 追问：" + followUpResult.getStr("question"));
+                transitionState(record, AgentState.EVALUATING, AgentState.AWAITING_ANSWER);
+                break;
             }
             case "NEXT_QUESTION": {
-                if (questionCount >= MAX_TOTAL_ROUNDS) {
-                    log.info("已达最大轮次限制，强制结束");
-                    action = "FINISH";
-                    // fall through to FINISH
-                } else {
-                    JSONObject newQ = runInterviewer(record,
-                            scoreToDifficultyHint(totalScore.intValue()),
-                            buildPreviousQuestionsSummary(questions),
-                            null, null, null, 0);
-                    InterviewQuestion nq = saveQuestion(recordId, newQ, questionCount + 1);
-                    record.setQuestionCount(questionCount + 1);
+                JSONObject newQ = runInterviewer(record,
+                        scoreToDifficultyHint(totalScore.intValue()),
+                        buildInterviewContext(questions),
+                        null, null, null, null, 0);
+                InterviewQuestion nq = saveQuestion(recordId, newQ, questionCount + 1);
+                record.setQuestionCount(questionCount + 1);
 
-                    ChatMessageVO qVO = buildQuestionVO(nq);
-                    responseMessages.add(qVO);
-                    saveChatMessage(chatHistory, "assistant", buildQuestionDisplay(nq));
-                    transitionState(record, AgentState.EVALUATING, AgentState.AWAITING_ANSWER);
-                    break;
-                }
-            }
-            case "FINISH": {
-                // fall through to finish
+                messageSink.accept(buildQuestionVO(nq));
+                saveChatMessage(chatHistory, "assistant", buildQuestionDisplay(nq));
+                transitionState(record, AgentState.EVALUATING, AgentState.AWAITING_ANSWER);
+                break;
             }
             default: {
-                if (!"FINISH".equals(action) && !"NEXT_QUESTION".equals(action)
-                        && !"FOLLOW_UP".equals(action)) {
+                if (!"FINISH".equals(action)) {
                     log.warn("Orchestrator 返回未知动作: {}，默认结束", action);
                 }
                 ChatMessageVO finishVO = executeFinish(record, questions);
-                responseMessages.add(finishVO);
+                messageSink.accept(finishVO);
                 saveChatMessage(chatHistory, "assistant",
                         "面试结束。综合评分：" + record.getTotalScore() + "分");
             }
@@ -282,21 +312,95 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         // 10. 持久化
         record.setConversationHistory(JSONUtil.toJsonStr(chatHistory));
         recordMapper.updateById(record);
+    }
 
-        return new AgentChatResponse(recordId, responseMessages, record.getStatus(),
-                record.getTotalScore());
+    /** 校验 Agent 对话请求：归属、状态机、消息非空（同步/流式共用） */
+    private InterviewRecord validateAgentChat(Long userId, Long recordId, String userMessage) {
+        InterviewRecord record = recordMapper.selectById(recordId);
+        if (record == null) throw new BusinessException(ResultCode.INTERVIEW_NOT_FOUND);
+        if (!record.getUserId().equals(userId))
+            throw new BusinessException(ResultCode.INTERVIEW_NOT_BELONG);
+        if ("COMPLETED".equals(record.getStatus()))
+            throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
+        if (!"AGENT".equals(record.getMode()))
+            throw new BusinessException(ResultCode.BAD_REQUEST, "该面试不是Agent模式");
+
+        // 状态机校验 —— 只有 AWAITING_ANSWER 状态才能提交回答
+        String currentState = record.getAgentState();
+        if (currentState != null && !AgentState.AWAITING_ANSWER.name().equals(currentState)) {
+            log.warn("非法状态提交回答: recordId={}, state={}", recordId, currentState);
+            throw new BusinessException(ResultCode.BAD_REQUEST,
+                    "当前状态不允许提交回答，请等待 AI 出题");
+        }
+        if (userMessage == null || userMessage.isBlank()) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "消息不能为空");
+        }
+        return record;
+    }
+
+    @Override
+    public SseEmitter streamAgentChat(Long userId, Long recordId, String userMessage) {
+        SseEmitter emitter = new SseEmitter(120_000L);
+        InterviewRecord record;
+        try {
+            record = validateAgentChat(userId, recordId, userMessage);
+            // __resume__ 不调 LLM，同步返回
+            if ("__resume__".equals(userMessage)) {
+                AgentChatResponse resume = buildResumeResponse(record, recordId);
+                for (ChatMessageVO vo : resume.getMessages()) {
+                    sendSSEEvent(emitter, "message", vo);
+                }
+                sendSSEEvent(emitter, "status", Map.of(
+                        "status", resume.getStatus(), "totalScore", resume.getTotalScore()));
+                emitter.complete();
+                return emitter;
+            }
+        } catch (Exception e) {
+            sendSSEEvent(emitter, "error", Map.of(
+                    "message", e.getMessage() != null ? e.getMessage() : "请求无效"));
+            emitter.complete();
+            return emitter;
+        }
+        // 异步执行主流程：每个展示消息逐条推送，最后推状态
+        CompletableFuture.runAsync(() -> {
+            try {
+                runAgentTurn(record, recordId, userMessage, vo -> sendSSEEvent(emitter, "message", vo));
+                sendSSEEvent(emitter, "status", Map.of(
+                        "status", record.getStatus(), "totalScore", record.getTotalScore()));
+                emitter.complete();
+            } catch (Exception e) {
+                log.error("Agent 流式对话失败: recordId={}", recordId, e);
+                sendSSEEvent(emitter, "error", Map.of(
+                        "message", e.getMessage() != null ? e.getMessage() : "AI 处理失败，请重试"));
+                emitter.complete();
+            }
+        });
+        return emitter;
+    }
+
+    /** 发送 SSE 事件（发送失败仅记日志，不打断主流程） */
+    private void sendSSEEvent(SseEmitter emitter, String name, Object data) {
+        try {
+            emitter.send(SseEmitter.event().name(name).data(data));
+        } catch (Exception e) {
+            log.warn("SSE 事件发送失败: event={}", name, e);
+        }
     }
 
     // ==================== 三个 Agent 方法 ====================
 
     /**
      * Orchestrator Agent — 流程调度 (temperature 0.5)
+     * <p>
+     * 输入最近一轮的追问评估（follow_up_assessment），基于回答内容决策。
      */
     private JSONObject runOrchestrator(int questionCount, int followUpDepth,
-                                        Integer lastScore, String lastAction) {
+                                        Integer lastScore, String lastAction,
+                                        JSONObject followUpAssessment) {
         String systemPrompt = PromptTemplate.buildOrchestratorSystemPrompt();
         String userPrompt = PromptTemplate.buildOrchestratorUserPrompt(
-                questionCount, followUpDepth, lastScore, lastAction);
+                questionCount, followUpDepth, lastScore, lastAction,
+                followUpAssessment != null ? followUpAssessment.toString() : null);
         String raw = deepSeekClient.chat(systemPrompt, userPrompt, 0.5);
         return parseAgentJson(raw, "Orchestrator");
     }
@@ -306,13 +410,15 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
      * <p>
      * 两种模式：
      * - 普通出题：followUpOriginalQuestion 为 null
-     * - 追问出题：followUpOriginalQuestion 非 null
+     * - 追问出题：followUpOriginalQuestion 非 null（followUpSuggestion 为评估建议的追问方向）
      */
     private JSONObject runInterviewer(InterviewRecord record, String difficultyHint,
                                        String previousSummary,
                                        String followUpOriginalQuestion,
                                        String followUpUserAnswer,
-                                       String evaluatorFeedback, int followUpDepth) {
+                                       String evaluatorFeedback,
+                                       String followUpSuggestion,
+                                       int followUpDepth) {
         String systemPrompt = PromptTemplate.buildInterviewerSystemPrompt(
                 record.getPosition(), record.getCompany(),
                 record.getDifficulty(), record.getResumeContent());
@@ -321,7 +427,7 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         if (followUpOriginalQuestion != null) {
             userPrompt = PromptTemplate.buildInterviewerFollowUpPrompt(
                     followUpOriginalQuestion, followUpUserAnswer,
-                    evaluatorFeedback, followUpDepth);
+                    evaluatorFeedback, followUpSuggestion, followUpDepth);
         } else {
             userPrompt = PromptTemplate.buildInterviewerQuestionPrompt(
                     record.getQuestionCount() + 1, difficultyHint, previousSummary);
@@ -333,10 +439,13 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
 
     /**
      * Evaluator Agent — 评分 (temperature 0.2)
+     * <p>
+     * questionType 决定评分维度：BEHAVIOR 行为题评结构/具体性/反思，其他题型评正确性/深度/表达。
      */
     private JSONObject runEvaluator(String question, String expectedPoints,
-                                     String userAnswer, boolean isFollowUp) {
-        String systemPrompt = PromptTemplate.buildEvaluatorSystemPrompt();
+                                     String userAnswer, boolean isFollowUp,
+                                     String questionType) {
+        String systemPrompt = PromptTemplate.buildEvaluatorSystemPrompt(questionType);
         String userPrompt = PromptTemplate.buildEvaluatorUserPrompt(
                 question, expectedPoints, userAnswer, isFollowUp);
         String raw = deepSeekClient.chat(systemPrompt, userPrompt, 0.2);
@@ -382,7 +491,7 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         // 倒序找：优先返回有追问未答的，其次返回主回答未答的
         for (int i = questions.size() - 1; i >= 0; i--) {
             InterviewQuestion q = questions.get(i);
-            if (q.getFollowUpQuestion() != null && q.getFollowUpAnswer() == null) return q;
+            if (getCurrentFollowUpQuestion(q) != null) return q;
         }
         for (int i = questions.size() - 1; i >= 0; i--) {
             InterviewQuestion q = questions.get(i);
@@ -392,11 +501,69 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         return questions.get(questions.size() - 1);
     }
 
-    /** 计算当前题目的追问深度 */
-    private int countFollowUpDepth(InterviewQuestion q) {
+    /**
+     * 决策修正 —— 硬约束兜底，不依赖 LLM。
+     * 保证：题量不足最少题数不结束 / 追问不超过上限 / 总轮次不超过上限
+     */
+    static String resolveAction(String action, int questionCount, int followUpDepth) {
+        if ("FINISH".equals(action) && questionCount < MIN_QUESTIONS_BEFORE_FINISH) {
+            return "NEXT_QUESTION";
+        }
+        if ("FOLLOW_UP".equals(action) && followUpDepth >= MAX_FOLLOW_UP_DEPTH) {
+            return "NEXT_QUESTION";
+        }
+        if ("NEXT_QUESTION".equals(action) && questionCount >= MAX_TOTAL_ROUNDS) {
+            return "FINISH";
+        }
+        return action;
+    }
+
+    /**
+     * 计算当前题目的追问层数（含未答的当前追问）。
+     * 第 1 层存旧列，第 2 层及以上存 follow_ups 链。
+     */
+    static int countFollowUpDepth(InterviewQuestion q) {
         if (q.getFollowUpQuestion() == null) return 0;
-        if (q.getFollowUpAnswer() == null) return 1; // 追问已出但还没答
-        return q.getFollowUpScore() != null ? 1 : 1; // 追问已答（可能已评分或未评分）
+        if (q.getFollowUpAnswer() == null) return 1; // 第 1 层追问已出未答
+        List<JSONObject> followUps = loadFollowUps(q);
+        return followUps.size() > 1 ? 2 : 1; // 第 1 层已答，链上有第 2 层则为 2
+    }
+
+    /**
+     * 当前在等的追问文本：
+     * 追问链最后一项未答 → 返回该追问；第 1 层追问未答（含老数据）→ 返回第 1 层；否则 null（等主回答）
+     */
+    static String getCurrentFollowUpQuestion(InterviewQuestion q) {
+        if (q.getFollowUpQuestion() == null) return null;
+        List<JSONObject> followUps = loadFollowUps(q);
+        if (!followUps.isEmpty()) {
+            JSONObject last = followUps.get(followUps.size() - 1);
+            if (last.getStr("answer") == null) return last.getStr("question");
+            return null;
+        }
+        // 老数据：第 1 层追问只存旧列
+        if (q.getFollowUpAnswer() == null) return q.getFollowUpQuestion();
+        return null;
+    }
+
+    /** 解析追问链 JSON（异常返回空列表，不影响主流程） */
+    static List<JSONObject> loadFollowUps(InterviewQuestion q) {
+        List<JSONObject> list = new ArrayList<>();
+        if (q.getFollowUps() == null || q.getFollowUps().isEmpty()) return list;
+        try {
+            JSONArray arr = JSONUtil.parseArray(q.getFollowUps());
+            for (Object o : arr) {
+                if (o instanceof JSONObject) list.add((JSONObject) o);
+            }
+        } catch (Exception e) {
+            log.warn("解析追问链失败: questionId={}", q.getId(), e);
+        }
+        return list;
+    }
+
+    /** 序列化追问链并写回实体 */
+    static void saveFollowUps(InterviewQuestion q, List<JSONObject> followUps) {
+        q.setFollowUps(JSONUtil.toJsonStr(followUps));
     }
 
     /** 分数 → 难度建议 */
@@ -406,20 +573,40 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         return "SAME";
     }
 
-    /** 构建已出题目摘要（避免重复） */
-    private String buildPreviousQuestionsSummary(List<InterviewQuestion> questions) {
+    /**
+     * 构建 Interviewer 出题上下文 —— 滚动摘要策略：
+     * - 近 2 题：完整题目 + 得分 + 评分反馈要点（让 Interviewer 基于近期表现调整下题难度/方向）
+     * - 更早题目：一行压缩（题型 + 截断题目 + 得分），仅用于避免重复出题
+     */
+    private String buildInterviewContext(List<InterviewQuestion> questions) {
         if (questions.isEmpty()) return "";
+        int n = questions.size();
+        int recentWindow = Math.min(2, n);
         StringBuilder sb = new StringBuilder();
-        for (InterviewQuestion q : questions) {
+        for (int i = 0; i < n - recentWindow; i++) {
+            InterviewQuestion q = questions.get(i);
             sb.append("- [").append(q.getQuestionType()).append("] ")
-                    .append(q.getQuestion());
-            if (q.getQuestion().length() > 30) {
-                sb.setLength(sb.length() - q.getQuestion().length() + 30);
-                sb.append("...");
-            }
+                    .append(truncate(q.getQuestion(), 30));
+            if (q.getScore() != null) sb.append(" 得分:").append(q.getScore());
             sb.append("\n");
         }
+        for (int i = n - recentWindow; i < n; i++) {
+            InterviewQuestion q = questions.get(i);
+            sb.append("- [").append(q.getQuestionType()).append("] ")
+                    .append(q.getQuestion());
+            if (q.getScore() != null) sb.append(" 得分:").append(q.getScore());
+            sb.append("\n");
+            if (q.getFeedback() != null && !q.getFeedback().isEmpty()) {
+                sb.append("  - 近期表现反馈：").append(truncate(q.getFeedback(), 120)).append("\n");
+            }
+        }
         return sb.toString();
+    }
+
+    /** 截断长文本，超过 maxLen 时补省略号 */
+    private String truncate(String s, int maxLen) {
+        if (s == null) return "";
+        return s.length() > maxLen ? s.substring(0, maxLen) + "..." : s;
     }
 
     /** 保存消息到对话历史 */
@@ -509,13 +696,18 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
             item.set("answer", q.getUserAnswer() != null ? q.getUserAnswer() : "未作答");
             item.set("score", q.getScore());
             item.set("feedback", q.getFeedback());
-            if (q.getFollowUpQuestion() != null) {
+            List<JSONObject> chain = loadFollowUps(q);
+            if (q.getFollowUpQuestion() != null && chain.isEmpty()) {
+                // 老数据：第 1 层追问只存旧列 → 包装为单元素链
                 JSONObject fu = new JSONObject();
                 fu.set("question", q.getFollowUpQuestion());
                 fu.set("answer", q.getFollowUpAnswer());
                 fu.set("score", q.getFollowUpScore());
                 fu.set("feedback", q.getFollowUpFeedback());
-                item.set("followUp", fu);
+                chain.add(fu);
+            }
+            if (!chain.isEmpty()) {
+                item.set("followUps", chain); // 完整追问链
             }
             arr.add(item);
         }
@@ -556,8 +748,9 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
 
         List<ChatMessageVO> messages = new ArrayList<>();
         if (currentQ != null) {
-            if (currentQ.getFollowUpQuestion() != null && currentQ.getFollowUpAnswer() == null) {
-                messages.add(buildFollowUpVO(currentQ, currentQ.getFollowUpQuestion()));
+            String pendingFU = getCurrentFollowUpQuestion(currentQ);
+            if (pendingFU != null) {
+                messages.add(buildFollowUpVO(currentQ, pendingFU));
             } else if (currentQ.getUserAnswer() == null) {
                 messages.add(buildQuestionVO(currentQ));
             }
@@ -629,10 +822,13 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         vo.setRole("assistant");
         vo.setActionType("evaluate_answer");
         vo.setQuestionId(q.getId());
+        vo.setQuestionType(q.getQuestionType());
         vo.setScore(new BigDecimal(score.getInt("total_score")));
-        vo.setCorrectness(score.getInt("correctness"));
-        vo.setDepth(score.getInt("depth"));
-        vo.setExpression(score.getInt("expression"));
+        // BEHAVIOR 行为题评结构/具体性/反思，其他题型评正确性/深度/表达
+        boolean behavior = "BEHAVIOR".equals(q.getQuestionType());
+        vo.setCorrectness(behavior ? score.getInt("structure") : score.getInt("correctness"));
+        vo.setDepth(behavior ? score.getInt("specificity") : score.getInt("depth"));
+        vo.setExpression(behavior ? score.getInt("reflection") : score.getInt("expression"));
         vo.setFeedback(score.getStr("feedback"));
         if (!isFollowUp) {
             vo.setSupplement(score.getStr("supplement"));
@@ -657,11 +853,19 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
 
     private String buildScoreDisplay(InterviewQuestion q, JSONObject score,
                                       boolean isFollowUp) {
+        // BEHAVIOR 行为题评结构/具体性/反思，其他题型评正确性/深度/表达
+        boolean behavior = "BEHAVIOR".equals(q.getQuestionType());
+        String d1 = behavior ? "结构" : "正确性";
+        String d2 = behavior ? "具体性" : "深度";
+        String d3 = behavior ? "反思" : "表达";
+        String k1 = behavior ? "structure" : "correctness";
+        String k2 = behavior ? "specificity" : "depth";
+        String k3 = behavior ? "reflection" : "expression";
         return (isFollowUp ? "📊 追问评分：" : "📊 评分：")
                 + score.getInt("total_score") + "分 | "
-                + "正确性" + score.getInt("correctness")
-                + " 深度" + score.getInt("depth")
-                + " 表达" + score.getInt("expression")
+                + d1 + score.getInt(k1)
+                + " " + d2 + score.getInt(k2)
+                + " " + d3 + score.getInt(k3)
                 + "\n" + score.getStr("feedback");
     }
 }

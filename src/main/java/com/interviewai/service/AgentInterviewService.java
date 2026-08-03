@@ -2,9 +2,10 @@ package com.interviewai.service;
 
 import com.interviewai.dto.request.InterviewStartRequest;
 import com.interviewai.dto.response.AgentChatResponse;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
- * Agent 模式面试服务 — AI 通过 Function Calling 自主控制面试流程
+ * Agent 模式面试服务 — Subagent 三 Agent 协同控制面试流程
  */
 public interface AgentInterviewService {
 
@@ -26,6 +27,18 @@ public interface AgentInterviewService {
      * @return 本轮 AI 的响应消息
      */
     AgentChatResponse agentChat(Long userId, Long recordId, String userMessage);
+
+    /**
+     * 流式 Agent 对话（SSE）— 每轮产出逐条推送（评分完成 / 出题 / 追问 / 结束）
+     * <p>
+     * 事件：message(单条 ChatMessageVO JSON) → status({status,totalScore}) → 完成；失败发 error
+     *
+     * @param userId      用户ID
+     * @param recordId    面试记录ID
+     * @param userMessage 用户输入的消息（回答文本），传 "__resume__" 恢复会话
+     * @return SSE 发射器
+     */
+    SseEmitter streamAgentChat(Long userId, Long recordId, String userMessage);
 
     /**
      * 中止 Agent 面试 — 计算已有评分后直接结束，不调 LLM

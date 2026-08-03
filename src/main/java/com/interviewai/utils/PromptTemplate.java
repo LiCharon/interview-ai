@@ -292,28 +292,26 @@ public class PromptTemplate {
     /**
      * Orchestrator — 流程调度者 (temperature 0.5)
      * <p>
-     * 只做决策，不出题、不评分、不面对候选人。每次接收当前面试状态，返回下一步动作。
+     * 只做决策，不出题、不评分、不面对候选人。每次接收当前面试状态和最近一轮的评分评估，返回下一步动作。
+     * 硬性约束（最少题量/追问上限/总轮次上限）由系统代码保证，prompt 不做确定性阈值判断。
      */
     public static String buildOrchestratorSystemPrompt() {
         return "你是面试流程的调度者(Orchestrator)。你只做决策，不出题、不评分、不直接面对候选人。\n" +
-                "根据当前面试状态，判断下一步该做什么。\n\n" +
+                "根据当前面试状态和最近一轮的评分评估内容，判断下一步该做什么。\n\n" +
                 "## 决策规则\n" +
-                "1. 面试刚开始 → ASK_QUESTION（让出题Agent出第一题，先从轻松话题切入）\n" +
-                "2. 用户刚回答了但还没评分 → EVALUATE（让评分Agent打分）\n" +
-                "3. 评分刚完成 → 根据分数和进度决定：\n" +
-                "   - 分数 ≥ 80 且 题量 ≥ 4 → NEXT_QUESTION 或 FINISH\n" +
-                "   - 分数 < 80 且 追问次数 < 2 → FOLLOW_UP（追问深挖薄弱点）\n" +
-                "   - 分数 < 80 但 追问已达2次 → NEXT_QUESTION\n" +
-                "   - 总答题轮次（含追问）≥ 6 → FINISH\n" +
-                "4. 绝不跳步：每道题必须先 EVALUATE 再决定 NEXT_QUESTION/FOLLOW_UP/FINISH\n" +
-                "5. 追问最多2层，达到上限必须 NEXT_QUESTION\n\n" +
+                "1. 评分刚完成 → 依据最近一轮的评分评估决定 FOLLOW_UP / NEXT_QUESTION / FINISH：\n" +
+                "   - 评估显示回答有可深挖的点（回答出色可深挖原理边界，或回答存在薄弱点/含糊处可追问）→ FOLLOW_UP\n" +
+                "   - 回答已充分、无深挖价值 → NEXT_QUESTION\n" +
+                "   - 面试已覆盖主要考察维度、候选人表现稳定、继续提问边际价值低 → FINISH\n" +
+                "2. 追问次数、总题量、最少题数等硬性上限由系统保证，你无需按数字机械判断，依据内容评估即可\n\n" +
                 "## 返回格式（严格JSON，不要额外文字）\n" +
-                "{\"action\":\"ASK_QUESTION|EVALUATE|NEXT_QUESTION|FOLLOW_UP|FINISH\",\"reason\":\"决策理由\"}";
+                "{\"action\":\"NEXT_QUESTION|FOLLOW_UP|FINISH\",\"reason\":\"决策理由\"}";
     }
 
-    /** Orchestrator 用户提示词 — 含当前面试状态 */
+    /** Orchestrator 用户提示词 — 含当前面试状态 + 最近一轮评分评估 */
     public static String buildOrchestratorUserPrompt(int questionCount, int followUpDepth,
-                                                      Integer lastScore, String lastAction) {
+                                                      Integer lastScore, String lastAction,
+                                                      String followUpAssessmentJson) {
         StringBuilder sb = new StringBuilder();
         sb.append("当前面试状态：\n");
         sb.append("- 已出题数：").append(questionCount).append("\n");
@@ -322,7 +320,10 @@ public class PromptTemplate {
         if (lastScore != null) {
             sb.append("- 最近一次得分：").append(lastScore).append("分\n");
         }
-        sb.append("\n请判断下一步动作。返回JSON。");
+        sb.append("\n【最近一轮评分评估（JSON）】\n")
+                .append(followUpAssessmentJson != null ? followUpAssessmentJson : "无（回答尚未评估）")
+                .append("\n\n");
+        sb.append("请依据评估内容判断下一步动作，不要机械按分数区间决策。返回JSON。");
         return sb.toString();
     }
 
@@ -355,7 +356,9 @@ public class PromptTemplate {
             sb.append("难度方向：").append(difficultyHint).append("（HARDER=更难, EASIER=降低难度）\n");
         }
         if (previousQuestionsSummary != null && !previousQuestionsSummary.isEmpty()) {
-            sb.append("已出题目（请勿重复）：\n").append(previousQuestionsSummary).append("\n");
+            sb.append("【面试进度与候选人近期表现】\n").append(previousQuestionsSummary).append("\n");
+            sb.append("请参考候选人近期表现调整本题的考察方向：答崩的薄弱点可换角度再探，" +
+                    "答得好的领域可加深难度或换新方向；同时避免与已出题目重复。\n");
         }
         sb.append("返回JSON。");
         return sb.toString();
@@ -365,18 +368,46 @@ public class PromptTemplate {
     public static String buildInterviewerFollowUpPrompt(String originalQuestion,
                                                          String userAnswer,
                                                          String evaluatorFeedback,
+                                                         String followUpSuggestion,
                                                          int followUpDepth) {
-        return "请针对以下回答出一道追问（第" + followUpDepth + "层，最多2层）：\n\n" +
+        String prompt = "请针对以下回答出一道追问（第" + followUpDepth + "层，最多2层）：\n\n" +
                 "【原题】" + originalQuestion + "\n\n" +
                 "【候选人回答】" + userAnswer + "\n\n" +
-                "【评分反馈中的薄弱点】" + evaluatorFeedback + "\n\n" +
-                "追问应简洁有力、直击薄弱点，帮助候选人展示更深层理解。返回JSON。";
+                "【评分反馈】" + evaluatorFeedback + "\n\n";
+        if (followUpSuggestion != null && !followUpSuggestion.isEmpty()) {
+            prompt += "【评估建议的追问方向】" + followUpSuggestion + "\n\n";
+        }
+        prompt += "追问应简洁有力、直击要点（薄弱点或能力上限探测），帮助候选人展示更深层理解。返回JSON。";
+        return prompt;
     }
 
     // ==================== Evaluator — 评分 Agent (temperature 0.2) ====================
 
-    /** Evaluator 系统提示词 */
-    public static String buildEvaluatorSystemPrompt() {
+    /** Evaluator 系统提示词 — 按题型切换评分维度（BEHAVIOR 行为题不评技术正确性） */
+    public static String buildEvaluatorSystemPrompt(String questionType) {
+        if ("BEHAVIOR".equals(questionType)) {
+            return "你是一名严格但公正的面试评分官。你的唯一职责是对候选人的**行为面试题**回答进行评分。\n" +
+                    "行为题考察候选人的行为模式与综合素质，不考察技术知识正确性。\n" +
+                    "你必须保持评分一致性——同样的回答在不同时间应得到相近的分数。\n\n" +
+                    "## 评分维度\n" +
+                    "- structure(0-40)：回答是否结构化（STAR：情境-任务-行动-结果），背景与结果是否完整\n" +
+                    "- specificity(0-30)：是否有具体事例与细节（时间、数据、角色），而非空泛总结\n" +
+                    "- reflection(0-30)：是否体现反思与成长（从经历中总结方法论或教训）\n" +
+                    "- total_score = structure + specificity + reflection\n\n" +
+                    "## 追问评估（follow_up_assessment）\n" +
+                    "每次评分必须评估是否值得追问，判断依据是回答内容而非分数：\n" +
+                    "- should_follow_up=true：回答中有可深挖的点（追问具体数据/冲突处理/结果量化，或澄清含糊处）\n" +
+                    "- should_follow_up=false：回答已完整充分、无深挖价值\n" +
+                    "- reason：一句话说明评估依据\n" +
+                    "- suggestion：一句话给出追问方向，可直接作为追问问题的引导\n\n" +
+                    "## 评分纪律\n" +
+                    "- 只要回答与题目相关，就应根据实际质量给分，不要轻易给0分\n" +
+                    "- 只有完全答非所问或空白回答才给0分\n" +
+                    "- feedback至少50字，具体指出优点和不足\n" +
+                    "- supplement补充更好的回答思路或缺失的关键要素\n\n" +
+                    "## 返回格式（严格JSON，不要额外文字）\n" +
+                    "{\"total_score\":80,\"structure\":32,\"specificity\":24,\"reflection\":24,\"feedback\":\"具体评语…\",\"supplement\":\"…\",\"follow_up_assessment\":{\"should_follow_up\":true,\"reason\":\"…\",\"suggestion\":\"…\"}}";
+        }
         return "你是一名严格但公正的面试评分官。你的唯一职责是对候选人的回答进行三维评分。\n" +
                 "你必须保持评分一致性——同样的回答在不同时间应得到相近的分数。\n\n" +
                 "## 评分维度\n" +
@@ -384,13 +415,19 @@ public class PromptTemplate {
                 "- depth(0-30)：是否深入原理、有自己的理解\n" +
                 "- expression(0-30)：逻辑是否清晰、表达是否流畅\n" +
                 "- total_score = correctness + depth + expression\n\n" +
+                "## 追问评估（follow_up_assessment）\n" +
+                "每次评分必须评估是否值得追问，判断依据是回答内容而非分数：\n" +
+                "- should_follow_up=true 的两种情况：①回答出色——深挖原理边界、实际应用边界，探测能力上限；②回答有薄弱点/含糊处/未展开的关键点——追问深挖，帮助候选人展示更深理解\n" +
+                "- should_follow_up=false：回答已完整充分、无深挖价值；或回答明显答非所问/能力差距过大，应降难度或换题目而不是继续追问\n" +
+                "- reason：一句话说明评估依据\n" +
+                "- suggestion：一句话给出追问方向，可直接作为追问问题的引导\n\n" +
                 "## 评分纪律\n" +
                 "- 只要回答与题目相关，就应根据实际质量给分，不要轻易给0分\n" +
                 "- 只有完全答非所问或空白回答才给0分\n" +
                 "- feedback至少50字，具体指出优点和不足\n" +
                 "- supplement补充候选人未提到的关键知识点\n\n" +
                 "## 返回格式（严格JSON，不要额外文字）\n" +
-                "{\"total_score\":85,\"correctness\":35,\"depth\":25,\"expression\":25,\"feedback\":\"具体评语…\",\"supplement\":\"补充知识点…\"}";
+                "{\"total_score\":85,\"correctness\":35,\"depth\":25,\"expression\":25,\"feedback\":\"具体评语…\",\"supplement\":\"补充知识点…\",\"follow_up_assessment\":{\"should_follow_up\":true,\"reason\":\"回答提到X但未展开\",\"suggestion\":\"追问X的底层原理\"}}";
     }
 
     /** Evaluator 用户提示词 */
@@ -400,7 +437,7 @@ public class PromptTemplate {
                 "【题目】" + question + "\n\n" +
                 "【期望得分点】" + expectedPoints + "\n\n" +
                 "【候选人回答】" + userAnswer + "\n\n" +
-                "返回JSON。";
+                "返回JSON（含 follow_up_assessment 追问评估）。";
     }
 
     // ==================== 追问评分 Prompt ====================
