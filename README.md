@@ -35,7 +35,7 @@
 | 后端 | Spring Boot 2.7 + MyBatis-Plus 3.5 + Maven |
 | 数据库 | MySQL 8.0 + Redis 7 |
 | 认证/限流 | JWT 无状态认证 + 自定义 @RateLimit 注解 + Redis 滑动窗口 |
-| AI 平台 | DeepSeek API（chat / chatStream / chatWithTools 三种模式） |
+| AI 平台 | DeepSeek API（chat / chatStream 两种模式，未采用 Function Calling） |
 | Embedding | BAAI/bge-m3（1024 维，硅基流动） |
 | Reranker | BAAI/bge-reranker-v2-m3（cross-encoder 精排，sigmoid k=3 归一化） |
 | BM25 | 自研（2-gram 中文分词 + ConcurrentHashMap 倒排索引） |
@@ -57,7 +57,11 @@ interview-ai/
 │   ├── V6__knowledge_chunk.sql             # 语义分块表
 │   ├── V7__agent_mode.sql                  # Agent 模式字段（幂等）
 │   ├── V8__ragas_eval_data.sql             # 种子笔记 + 标注 query
-│   └── V9__parent_child_chunk.sql          # 父子双层分块
+│   ├── V9__parent_child_chunk.sql          # 父子双层分块
+│   ├── V10__index_optimization.sql         # 索引优化
+│   ├── V11__api_usage_log_duration.sql     # Token 用量耗时/成功率列
+│   ├── V12__agent_state_machine.sql        # Agent 面试状态机（幂等）
+│   └── V13__follow_up_chain.sql            # 追问链 JSON 列（幂等）
 ├── src/main/java/com/interviewai/
 │   ├── controller/
 │   │   ├── UserController                  # 用户（注册/登录）
@@ -88,7 +92,7 @@ interview-ai/
 │   └── common/                             # Result / ResultCode(36) / GlobalExceptionHandler
 ├── frontend/
 │   ├── src/api/                            # 6 个 API 模块
-│   ├── src/views/                          # 14 个页面
+│   ├── src/views/                          # 13 个页面（创建/编辑复用 KnowledgeCreate）
 │   │   ├── InterviewCreate.vue             # 创建面试（Pipeline/Agent 切换 + 简历分析）
 │   │   ├── InterviewRoom.vue               # Pipeline 答题（SSE 流式评分）
 │   │   ├── InterviewAgentRoom.vue          # Agent 聊天面试（Subagent 驱动）
@@ -128,7 +132,13 @@ mysql -u root -p < sql/V6__knowledge_chunk.sql
 mysql -u root -p < sql/V7__agent_mode.sql
 mysql -u root -p < sql/V8__ragas_eval_data.sql
 mysql -u root -p < sql/V9__parent_child_chunk.sql
+mysql -u root -p < sql/V10__index_optimization.sql
+mysql -u root -p < sql/V11__api_usage_log_duration.sql
+mysql -u root -p < sql/V12__agent_state_machine.sql
+mysql -u root -p < sql/V13__follow_up_chain.sql
 ```
+
+> V12/V13 含中文 COMMENT，Windows mysql 客户端执行需加 `--default-character-set=utf8mb4`（否则报 ERROR 1366）；两者均为幂等存储过程，可重复执行。
 
 ### 2. 配置文件
 
@@ -196,7 +206,7 @@ npm run dev
 
 ### Agent 模式 — Subagent 协同架构
 
-三个独立 Agent（Orchestrator/Interviewer/Evaluator），各调一次 `chat()`，差异化 temperature：Orchestrator 0.5（决策稳定）、Interviewer 0.7（出题多样性）、Evaluator 0.2（评分一致性）。Java 代码控制调度流程（ASK_QUESTION → EVALUATE → NEXT_QUESTION/FOLLOW_UP/FINISH），安全阀：追问 ≤ 2 层，总轮数 ≤ 8 轮。
+三个独立 Agent（Orchestrator/Interviewer/Evaluator），各调一次 `chat()`，差异化 temperature：Orchestrator 0.5（决策稳定）、Interviewer 0.7（出题多样性）、Evaluator 0.2（评分一致性）。显式状态机（AWAITING_ANSWER → EVALUATING → AWAITING_DECISION → AWAITING_ANSWER/COMPLETED，白名单校验跳转）+ Java 代码控制调度（ASK_QUESTION → EVALUATE → NEXT_QUESTION/FOLLOW_UP/FINISH），安全阀：追问 ≤ 2 层（内容驱动，最多追到薄弱点）、总轮数 ≤ 8 轮。对话走 `POST /agent/{recordId}/chat/stream` SSE（message/status/error 事件），前端逐条流式渲染，失败自动回退同步接口。
 
 > 未采用 Function Calling（chatWithTools）方案：FC 一次调用三个角色共用 temperature，决策稳定和出题多样性互相矛盾。拆成三个独立 Agent 后各自控制温度，流程也由代码显式控制而非依赖 AI 自主决策。
 
@@ -222,4 +232,4 @@ LLM 按主题边界切父块（PARENT），存完整段落上下文；每个父�
 - @RateLimit 注解 + Redis 滑动窗口，fail-open 策略保证 Redis 故障时可用
 - V7 幂等迁移（存储过程查 INFORMATION_SCHEMA 避免重复 DDL）
 - 文件安全：类型白名单 + 大小校验 + Tesseract 子进程隔离
-- 12 个测试类，101 个测试用例
+- 20 个测试类，137 个测试用例（AgentInterviewEvalTest 离线评测默认 @Disabled，开启需 dev 库 + 真 API）

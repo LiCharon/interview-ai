@@ -1,5 +1,11 @@
 # CLAUDE.md — AI 面试模拟系统
 
+## 本地运行
+- 后端：`mvn spring-boot:run`（dev profile 连 dev 库）；凭据在 `src/main/resources/application-dev.yml`（gitignored，含密钥）或 IDEA 运行配置 envs（InterviewAiApplication），命令行跑需手动传环境变量
+- 前端：`cd frontend && npm install && npm run dev` → http://localhost:3000
+- DB 迁移：按 README「本地运行」执行 `sql/schema.sql + V2~V13`（V12/V13 幂等，Windows mysql 需 `--default-character-set=utf8mb4`）
+- 离线评测：删 `AgentInterviewEvalTest` 的 @Disabled → `mvn test -Dtest=AgentInterviewEvalTest`（~1.5h，需 dev 库 + 真 API），跑完恢复注解
+
 ## 技术栈
 后端：SpringBoot 2.7 + MyBatis-Plus 3.5 + MySQL 8.0 + Redis 7 + JWT + Knife4j + Hutool
 AI：DeepSeek API (OpenAI 兼容)
@@ -13,7 +19,7 @@ AI：DeepSeek API (OpenAI 兼容)
 
 **Mapper** — 继承 `BaseMapper<T>`，复杂查询用 `LambdaQueryWrapper`，不写业务逻辑。
 
-**AI 调用链路**：`PromptTemplate` 管 prompt 字符串 → `AiService` 编排解析 JSON → `DeepSeekClient` 纯 HTTP 通信。改 prompt 只动 PromptTemplate，加 AI 能力按此链路追加。
+**AI 调用链路**：`PromptTemplate` 管 prompt 字符串 → `AiService` 编排解析 JSON → `DeepSeekClient` 纯 HTTP 通信。改 prompt 只动 PromptTemplate，加 AI 能力按此链路追加。**Agent 面试例外**：走 `AgentInterviewServiceImpl` 显式状态机（AWAITING_ANSWER→EVALUATING→AWAITING_DECISION→AWAITING_ANSWER|COMPLETED，白名单校验）编排三 Agent（Orchestrator/Interviewer/Evaluator），prompt 仍全在 PromptTemplate；`AWAITING_DECISION→EVALUATING` 被白名单禁止（AgentStateTest 锁定），改状态流前必看。
 
 **拦截器顺序**：`JwtInterceptor` 在前设 userId → `RateLimitInterceptor` 在后消费 userId，顺序不能反。
 
@@ -37,6 +43,11 @@ Result<T> { code, message, data }
 - API 模块按后端 Controller 一一对应，统一走 `api/index.js` 的 Axios 实例
 - `Result<T>` 的 `code === 200` 算成功，401 清 token 跳登录
 - 样式用 CSS 变量，`<style scoped>` 隔离，Element Plus 覆盖集中在 `variables.css`
+
+## 当前状态（2026-08-03）
+- Agent 面试 5 项缺陷（A~E）已修复 + 评测闭环（①）完成：追问相关性均值 95.6、评分偏差 GOOD MAE 3.7/命中 98%（**中/差档评分偏宽**：MID 22%、POOR 32%）、题目-JD 匹配 91.5（基线）
+- 下一步候选：②记忆增强 / ③工具化 / ④规划层 / ⑥评分稳定性（对标"评分偏宽"数据）
+- 详细缺陷清单/评测设施/坑：见项目记忆 interview-agent-eval 与 codebase-map
 
 ## Git 提交
 ```
