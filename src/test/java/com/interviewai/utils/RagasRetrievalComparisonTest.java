@@ -10,6 +10,7 @@ import com.interviewai.service.EmbeddingService;
 import com.interviewai.service.HybridSearchService;
 import com.interviewai.vo.KnowledgeVO;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -29,12 +30,15 @@ import java.util.stream.Collectors;
  * <p>
  * 自动遍历 search_eval 表中所有 evalGroup，每个 group 跑 K=[3,5,7,10]，
  * 最后输出跨分组汇总对比。
+ * <p>
+ * 触发：默认 @Disabled；手动开 = 删注解 → {@code mvn test -Dtest=RagasRetrievalComparisonTest}（需 dev 库 + 硅基流动 API），跑完恢复
  */
 @Slf4j
 @SpringBootTest
 @ActiveProfiles("dev")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @DisplayName("RAGAS 检索对比: 纯 Entry 向量 vs 混合+精排 (全分组)")
+@Disabled("离线评测：需 dev 库 + 硅基流动 API。开启 = 删注解 → mvn test -Dtest=RagasRetrievalComparisonTest，跑完恢复")
 class RagasRetrievalComparisonTest {
 
     @Resource

@@ -11,6 +11,7 @@ import com.interviewai.service.HybridSearchService;
 import com.interviewai.vo.KnowledgeVO;
 import lombok.extern.slf4j.Slf4j;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -23,12 +24,15 @@ import java.util.stream.Collectors;
 
 /**
  * 混合检索管道诊断 — 拆开 BM25/Chunk向量/Reranker 每一步，看问题出在哪
+ * <p>
+ * 触发：默认 @Disabled；手动开 = 删注解 → {@code mvn test -Dtest=HybridPipelineDiagnosticTest}（需 dev 库 + 硅基流动 API），跑完恢复
  */
 @Slf4j
 @SpringBootTest
 @ActiveProfiles("dev")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @DisplayName("混合检索管道诊断")
+@Disabled("离线诊断：需 dev 库 + 硅基流动 API。开启 = 删注解 → mvn test -Dtest=HybridPipelineDiagnosticTest，跑完恢复")
 class HybridPipelineDiagnosticTest {
 
     @Resource private KnowledgeEntryMapper entryMapper;
