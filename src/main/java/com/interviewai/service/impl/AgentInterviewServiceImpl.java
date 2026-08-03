@@ -93,12 +93,12 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         log.info("Subagent 面试创建: recordId={}, state={}", record.getId(), record.getAgentState());
 
         // 2. Interviewer 出第一题（面试刚开始，无需 Orchestrator 决策，直接出题）
-        transitionState(record, AgentState.AWAITING_DECISION, AgentState.EVALUATING);
+        // 状态机白名单：AWAITING_DECISION 不允许回 EVALUATING，出题期间保持 AWAITING_DECISION，出完再转等待
         List<Map<String, Object>> chatHistory = new ArrayList<>();
         JSONObject questionResult = runInterviewer(record, "SAME", "", null, null, null, null, 0);
         InterviewQuestion q = saveQuestion(record.getId(), questionResult,
                 record.getQuestionCount() + 1);
-        transitionState(record, AgentState.EVALUATING, AgentState.AWAITING_ANSWER);
+        transitionState(record, AgentState.AWAITING_DECISION, AgentState.AWAITING_ANSWER);
 
         // 3. 构建对话历史 + 响应
         record.setQuestionCount(record.getQuestionCount() + 1);
@@ -259,8 +259,7 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         // 9. 决策修正 —— 硬约束由代码保证，不依赖 LLM（最少题量/追问上限/总轮次上限）
         action = resolveAction(action, questionCount, followUpDepth);
 
-        // 10. 执行决策
-        transitionState(record, AgentState.AWAITING_DECISION, AgentState.EVALUATING);
+        // 10. 执行决策（状态保持 AWAITING_DECISION，动作完成后统一转 AWAITING_ANSWER）
         switch (action) {
             case "FOLLOW_UP": {
                 JSONObject followUpResult = runInterviewer(record, "SAME", "",
@@ -282,7 +281,7 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
                 messageSink.accept(buildFollowUpVO(currentQ, followUpResult.getStr("question")));
                 saveChatMessage(chatHistory, "assistant",
                         "🔍 追问：" + followUpResult.getStr("question"));
-                transitionState(record, AgentState.EVALUATING, AgentState.AWAITING_ANSWER);
+                transitionState(record, AgentState.AWAITING_DECISION, AgentState.AWAITING_ANSWER);
                 break;
             }
             case "NEXT_QUESTION": {
@@ -295,7 +294,7 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
 
                 messageSink.accept(buildQuestionVO(nq));
                 saveChatMessage(chatHistory, "assistant", buildQuestionDisplay(nq));
-                transitionState(record, AgentState.EVALUATING, AgentState.AWAITING_ANSWER);
+                transitionState(record, AgentState.AWAITING_DECISION, AgentState.AWAITING_ANSWER);
                 break;
             }
             default: {
