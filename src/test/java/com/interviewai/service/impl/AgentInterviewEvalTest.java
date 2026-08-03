@@ -69,7 +69,8 @@ class AgentInterviewEvalTest {
     private final List<Long> createdRecordIds = new ArrayList<>();
     private final List<InterviewResult> results = new ArrayList<>();
 
-    private static final int MAX_TURNS = 25;
+    // 首轮实测：GOOD 档 9 题 17 追问 = 26 轮才结束，25 不够 → 32
+    private static final int MAX_TURNS = 32;
     private static final int REPS_PER_TIER = 2;
     private static final String POSITION = "Java后端开发工程师";
     private static final String DIFFICULTY = "MEDIUM";
@@ -157,7 +158,11 @@ class AgentInterviewEvalTest {
         printReport();
     }
 
-    /** 跑一场完整面试 + 后置评测，单场失败跳过不拖垮全场 */
+    /**
+     * 跑一场完整面试 + 后置评测，单场失败跳过不拖垮全场。
+     * 已知预期：API 偶发失败可能触发 resilience4j 熔断（10 次窗口 50% 失败率，open 30s 自动恢复），
+     * 被跳过场次属正常容错，重跑即可补齐；startAgentInterview 有 @Transactional，失败自动回滚无残留。
+     */
     private void runOneInterview(SyntheticCandidate.QualityTier tier, int rep,
                                  SyntheticCandidate candidate, InterviewEvalJudge judge) {
         InterviewResult r = new InterviewResult();
