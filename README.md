@@ -11,8 +11,9 @@
 │     Subagent 协同架构 → AI 自主出题/追问/收尾                │
 ├─────────────────────────────────────────────────────────────┤
 │  ② 混合知识库检索（RAG）                                    │
-│     BM25 关键词 + BGE-m3 向量 + Reranker 精排三阶段管道      │
+│     BM25 + BGE-m3 双路召回 → RRF 融合 → Reranker 精排门控    │
 │     父子双层分块（LLM 语义父块 + 递归规则子块）               │
+│     AI 回答卡片 + 来源笔记列表                              │
 ├─────────────────────────────────────────────────────────────┤
 │  ③ 简历 AI 分析                                             │
 │     PDFBox 解析 + Tesseract OCR → 综合评分/岗位匹配/改进建议  │
@@ -190,6 +191,8 @@ npm run dev
 | `POST /api/interview/{recordId}/questions/{questionId}/follow-up-stream` | SSE 流式追问评分 |
 | `POST /api/interview/agent/start` | 创建 Agent 面试（Subagent） |
 | `POST /api/interview/agent/{recordId}/chat` | Agent 对话 |
+| `POST /api/interview/agent/{recordId}/chat/stream` | Agent 对话 SSE 流式 |
+| `POST /api/interview/agent/{recordId}/abort` | 中止进行中的 Agent 面试 |
 | `POST /api/interview/resume/analyze` | AI 简历分析 |
 | `GET /api/interview/{recordId}/weak-topics` | 薄弱知识点分析 |
 | `GET /api/interview/{recordId}/match-knowledge` | 匹配知识库推荐笔记 |
@@ -210,9 +213,9 @@ npm run dev
 
 > 未采用 Function Calling（chatWithTools）方案：FC 一次调用三个角色共用 temperature，决策稳定和出题多样性互相矛盾。拆成三个独立 Agent 后各自控制温度，流程也由代码显式控制而非依赖 AI 自主决策。
 
-### 混合检索 — BM25 + 向量 + Reranker 三阶段管道
+### 混合检索 — BM25 + 向量双路召回 → RRF 融合 → Reranker 精排 → 相关性门控
 
-**自研 BM25**：2-gram 中文分词 + ConcurrentHashMap 倒排索引 + `@PostConstruct` 全量加载 + 写操作增量更新，数百条笔记毫秒级响应，无需引入 ES。与 BGE-m3 向量语义召回双路各取 topK×2，合并去重后送入 BGE-reranker-v2-m3 交叉编码器精排，sigmoid(k=3) 归一化到 [0,1]。
+**自研 BM25**：2-gram 中文分词 + ConcurrentHashMap 倒排索引 + `@PostConstruct` 全量加载 + 写操作增量更新，数百条笔记毫秒级响应，无需引入 ES。与 BGE-m3 向量语义召回（子块级 + entry 级双路）合并后 RRF(k=60) 融合，送入 BGE-reranker-v2-m3 交叉编码器精排，sigmoid(k=3) 归一化到 [0,1]，最后按阈值 0.45 门控（API 失败时 fallback 全量保留）。用户搜索实际走 `hybridSearchWithRewrite`：LLM Query Rewrite 多路召回 → 跨查询 RRF → 单次 Reranker。
 
 ### 父子双层分块
 
@@ -230,6 +233,8 @@ LLM 按主题边界切父块（PARENT），存完整段落上下文；每个父�
 
 - 36 个业务错误码覆盖 7 个领域，GlobalExceptionHandler 统一捕获 6 类异常
 - @RateLimit 注解 + Redis 滑动窗口，fail-open 策略保证 Redis 故障时可用
-- V7 幂等迁移（存储过程查 INFORMATION_SCHEMA 避免重复 DDL）
+- Resilience4j 熔断保护 AI API 调用（10 次窗口 / 50% 失败率 / open 30s 自动恢复）+ Actuator 健康检查 + HikariCP 连接池调参
+- API Token 用量追踪（api_usage_log，含耗时/成功率，16 种 purpose 分类）
+- V7/V12/V13 幂等迁移（存储过程查 INFORMATION_SCHEMA 避免重复 DDL）
 - 文件安全：类型白名单 + 大小校验 + Tesseract 子进程隔离
 - 20 个测试类，137 个测试用例（AgentInterviewEvalTest 离线评测默认 @Disabled，开启需 dev 库 + 真 API）
