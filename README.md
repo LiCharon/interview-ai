@@ -237,4 +237,4 @@ LLM 按主题边界切父块（PARENT），存完整段落上下文；每个父�
 - API Token 用量追踪（api_usage_log，含耗时/成功率，16 种 purpose 分类）
 - V7/V12/V13 幂等迁移（存储过程查 INFORMATION_SCHEMA 避免重复 DDL）
 - 文件安全：类型白名单 + 大小校验 + Tesseract 子进程隔离
-- 20 个测试类，137 个测试用例（AgentInterviewEvalTest 离线评测默认 @Disabled，开启需 dev 库 + 真 API）
+- 20 个测试类，137 个测试用例（3 个集成测试默认 @Disabled、不进 CI：AgentInterviewEvalTest 离线评测 / RagasRetrievalComparison / HybridPipelineDiagnostic，需 dev 库 + 真 API，手动删注解运行）
