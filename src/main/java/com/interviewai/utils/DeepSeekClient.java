@@ -44,7 +44,7 @@ public class DeepSeekClient {
     @Value("${deepseek.base-url}")
     private String baseUrl;
 
-    @Value("${deepseek.model:deepseek-chat}")
+    @Value("${deepseek.model:deepseek-v4-flash}")
     private String model;
 
     @Value("${deepseek.timeout:60000}")

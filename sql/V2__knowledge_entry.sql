@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS `knowledge_entry` (
     `source_url` VARCHAR(500) DEFAULT NULL COMMENT '来源链接',
     `is_public` TINYINT NOT NULL DEFAULT 0 COMMENT '是否公开: 0=私有, 1=公开(展示在面经库)',
     `ai_summary` TEXT COMMENT 'AI自动生成的摘要',
-    `embedding` LONGTEXT COMMENT '文本向量嵌入(JSON浮点数组, bge-large-zh-v1.5 1024维)',
+    `embedding` LONGTEXT COMMENT '文本向量嵌入(JSON浮点数组, BAAI/bge-m3 1024维)',
     `view_count` INT NOT NULL DEFAULT 0 COMMENT '浏览数',
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',

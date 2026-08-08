@@ -72,7 +72,7 @@ deepseek:
   api-key: your-api-key-here
   base-url: https://api.deepseek.com
   model: deepseek-v4-flash
-  timeout: 120000  # 超时时间，单位毫秒（v4-pro 推理模型需更长时间）
+  timeout: 120000  # 超时时间，单位毫秒（模型推理耗时可能较长）
 
 # Tesseract OCR 配置（路径按环境设置，Windows 下默认值供参考）
 tesseract:

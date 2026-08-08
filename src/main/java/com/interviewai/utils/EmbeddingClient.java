@@ -20,7 +20,7 @@ import java.util.Map;
  * <p>
  * 硅基流动兼容 OpenAI 格式：
  * POST {baseUrl}/v1/embeddings
- * 模型 bge-large-zh-v1.5：1024 维，中文优化，永久免费
+ * 模型 BAAI/bge-m3：1024 维，中文优化，永久免费
  */
 @Slf4j
 @Component

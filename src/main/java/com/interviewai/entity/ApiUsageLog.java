@@ -29,7 +29,7 @@ public class ApiUsageLog {
     /** 调用用途枚举：QUESTION_GEN / ANSWER_SCORE / CHUNK / RAGAS_EVAL 等 */
     private String purpose;
 
-    /** 模型名，如 "deepseek-v4-pro" */
+    /** 模型名，如 "deepseek-v4-flash" */
     private String model;
 
     /** 输入 token 数（提示词 + 对话历史） */
