@@ -33,6 +33,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -56,6 +57,10 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
     private static final int MAX_FOLLOW_UP_DEPTH = 2;
     private static final int MIN_QUESTIONS_BEFORE_FINISH = 3;
     private static final int MAX_TOTAL_ROUNDS = 8;
+    /** SSE 空闲超时：一轮最多 3 次 LLM 调用 × 单次最多 60s = 180s，须留足余量（包级可见供测试断言） */
+    static final long SSE_TIMEOUT_MS = 300_000L;
+    /** 心跳间隔：LLM 调用期间无 SSE 输出，每 30s 发 comment 事件保活防断流 */
+    private static final long HEARTBEAT_INTERVAL_MS = 30_000L;
 
     @Resource
     private InterviewRecordMapper recordMapper;
@@ -346,7 +351,7 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
 
     @Override
     public SseEmitter streamAgentChat(Long userId, Long recordId, String userMessage) {
-        SseEmitter emitter = new SseEmitter(120_000L);
+        SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
         InterviewRecord record;
         try {
             record = validateAgentChat(userId, recordId, userMessage);
@@ -370,6 +375,23 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         }
         // 异步执行主流程：每个展示消息逐条推送，最后推状态
         CompletableFuture.runAsync(() -> {
+            // 心跳线程：LLM 调用期间无 SSE 输出，SseEmitter 空闲超时会断流（前端收不到结果），
+            // 每 30s 发 comment 事件保活；主流程结束或连接断开即停
+            AtomicBoolean keepAlive = new AtomicBoolean(true);
+            Thread heartbeat = new Thread(() -> {
+                while (keepAlive.get()) {
+                    try {
+                        Thread.sleep(HEARTBEAT_INTERVAL_MS);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    if (!sendHeartbeat(emitter)) {
+                        return; // 连接已断开，停止心跳
+                    }
+                }
+            }, "agent-sse-heartbeat");
+            heartbeat.setDaemon(true);
+            heartbeat.start();
             try {
                 runAgentTurn(record, recordId, userMessage, vo -> sendSSEEvent(emitter, "message", vo));
                 sendSSEEvent(emitter, "status", Map.of(
@@ -383,6 +405,9 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
                 sendSSEEvent(emitter, "error", Map.of(
                         "message", e.getMessage() != null ? e.getMessage() : "AI 处理失败，请重试"));
                 emitter.complete();
+            } finally {
+                keepAlive.set(false);
+                heartbeat.interrupt();
             }
         });
         return emitter;
@@ -394,6 +419,20 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
             emitter.send(SseEmitter.event().name(name).data(data));
         } catch (Exception e) {
             log.warn("SSE 事件发送失败: event={}", name, e);
+        }
+    }
+
+    /**
+     * 发送 SSE 心跳（comment 事件，前端按 SSE 规范天然忽略）。
+     * 返回 false 表示连接已断开，调用方应停止心跳。
+     */
+    private boolean sendHeartbeat(SseEmitter emitter) {
+        try {
+            emitter.send(SseEmitter.event().comment("keepalive"));
+            return true;
+        } catch (Exception e) {
+            log.debug("SSE 心跳发送失败（连接已断开）: {}", e.getMessage());
+            return false;
         }
     }
 
