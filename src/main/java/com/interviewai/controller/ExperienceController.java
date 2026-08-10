@@ -57,6 +57,7 @@ public class ExperienceController {
 
     @GetMapping("/search")
     @Operation(summary = "智能搜索面经", description = "关键词搜索面经，AI 自动总结高频题和面试风格")
+    @RateLimit(key = "experience_search", count = 30, time = 1, message = "AI 搜索次数已达上限，请明天再试")
     public Result<Map<String, Object>> search(
             @Parameter(description = "搜索关键词", example = "字节跳动 Java 实习")
             @RequestParam String keyword) {
