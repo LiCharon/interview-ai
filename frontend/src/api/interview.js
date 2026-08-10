@@ -165,6 +165,11 @@ export function agentChat(recordId, message) {
   return request.post(`/interview/agent/${recordId}/chat`, { message })
 }
 
+/** Agent 模式 — 中止面试（后端不调 LLM，按已有评分直接结束） */
+export function abortAgentInterview(recordId) {
+  return request.post(`/interview/agent/${recordId}/abort`)
+}
+
 /**
  * Agent 模式 — 流式对话（SSE）
  * 事件：message(单条 ChatMessageVO JSON) → status({status,totalScore}) → 完成；失败发 error

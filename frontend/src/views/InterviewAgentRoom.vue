@@ -130,7 +130,7 @@ import { useRouter, useRoute, onBeforeRouteLeave } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
 import { renderMarkdown } from '../utils/markdown'
-import { startAgentInterview, agentChat, agentChatStream, getInterviewDetail } from '../api/interview'
+import { startAgentInterview, agentChat, agentChatStream, abortAgentInterview, getInterviewDetail } from '../api/interview'
 
 const router = useRouter()
 const route = useRoute()
@@ -270,13 +270,14 @@ function handleEndConfirm() {
 async function handleEndInterview() {
   ending.value = true
   try {
-    const res = await agentChat(recordId.value, '请结束本次面试')
+    // 走专门的 abort 接口：不依赖 AI 理解"结束"指令，按已有评分直接结算，失败兜底可重试
+    const res = await abortAgentInterview(recordId.value)
     if (res.data) {
       processResponse(res.data)
     }
     showEndDialog.value = false
   } catch {
-    ElMessage.error('结束面试失败')
+    ElMessage.error('结束面试失败，请重试')
   } finally {
     ending.value = false
   }
