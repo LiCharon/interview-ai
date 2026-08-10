@@ -1,22 +1,32 @@
-# CLAUDE.md — AI 面试模拟系统
+# CLAUDE.md — InterviewAI（AI 面试模拟系统）
+
+> 本文件是项目 **AI 协作宪法**：硬规则，违反即告警。体系化细节一律引用文档，不重复。
+> 引用文档：`devdocs/立项文档.md`（项目是什么/验收标准）→ `devdocs/功能大纲.md`（功能清单/整改批次）→ `devdocs/实施文档.md`（当批任务卡）→ `README.md`（运行/API/设计亮点）→ `AUDIT_REPORT_2026-08-10.md`（审计问题清单）。
+
+## 项目入口（动手前先读）
+
+- 项目范围/验收标准：`devdocs/立项文档.md`
+- 功能清单与整改批次：`devdocs/功能大纲.md`
+- 当批任务：`devdocs/实施文档.md`（每批开工先读对应任务卡）
 
 ## 本地运行
-- 后端：`mvn spring-boot:run`（dev profile 连 dev 库）；凭据在 `src/main/resources/application-dev.yml`（gitignored，含密钥）或 IDEA 运行配置 envs（InterviewAiApplication），命令行跑需手动传环境变量
+
+- 后端：`mvn spring-boot:run`（dev profile 连 dev 库）；凭据在 `src/main/resources/application-dev.yml`（gitignored，含密钥）或 IDEA 运行配置 envs（InterviewAiApplication）
 - 前端：`cd frontend && npm install && npm run dev` → http://localhost:3000
 - DB 迁移：按 README「本地运行」执行 `sql/schema.sql + V2~V13`（V12/V13 幂等，Windows mysql 需 `--default-character-set=utf8mb4`）
 - 离线评测：删 `AgentInterviewEvalTest` 的 @Disabled → `mvn test -Dtest=AgentInterviewEvalTest`（~1.5h，需 dev 库 + 真 API），跑完恢复注解
 
-## 技术栈
+## 技术栈（禁止偏离）
+
 后端：SpringBoot 2.7 + MyBatis-Plus 3.5 + MySQL 8.0 + Redis 7 + JWT + Knife4j + Hutool
-AI：DeepSeek API (OpenAI 兼容)
-前端：Vue3 + Element Plus + Axios + Vite
+AI：DeepSeek API (OpenAI 兼容) + 硅基流动（Embedding bge-m3 / Reranker bge-reranker-v2-m3）
+前端：Vue3 + Element Plus + Axios + Vite + marked + DOMPurify
+其余：无。**新增依赖必须先说明理由并经用户同意**（`pom.xml` / `package.json` 是受保护文件）。
 
 ## 后端分层
 
-**Controller** — 接参数、调 Service、返回 `Result<T>`。加 `@Validated` 校验，不写业务逻辑，不写 try-catch。
-
-**Service** — 全部业务逻辑。抛 `BusinessException` 代替返回 null。接口 + impl 一一对应。
-
+**Controller** — 接参数、调 Service、返回 `Result<T>`。加 `@Validated` 校验，不写业务逻辑，不写 try-catch，不直接注入 Mapper/Client。
+**Service** — 全部业务逻辑。抛 `BusinessException` 代替返回 null。接口 + impl 一一对应（唯一例外：AiService 无接口）。
 **Mapper** — 继承 `BaseMapper<T>`，复杂查询用 `LambdaQueryWrapper`，不写业务逻辑。
 
 **AI 调用链路**：`PromptTemplate` 管 prompt 字符串 → `AiService` 编排解析 JSON → `DeepSeekClient` 纯 HTTP 通信。改 prompt 只动 PromptTemplate，加 AI 能力按此链路追加。**Agent 面试例外**：走 `AgentInterviewServiceImpl` 显式状态机（AWAITING_ANSWER→EVALUATING→AWAITING_DECISION→AWAITING_ANSWER|COMPLETED，白名单校验）编排三 Agent（Orchestrator/Interviewer/Evaluator），prompt 仍全在 PromptTemplate；`AWAITING_DECISION→EVALUATING` 被白名单禁止（AgentStateTest 锁定），改状态流前必看。
@@ -24,6 +34,7 @@ AI：DeepSeek API (OpenAI 兼容)
 **拦截器顺序**：`JwtInterceptor` 在前设 userId → `RateLimitInterceptor` 在后消费 userId，顺序不能反。
 
 ## 命名与包结构
+
 - 类名大驼峰 `InterviewRecord`，方法/变量小驼峰 `startInterview`
 - 入参 `XxxRequest`，出参 `XxxResponse`，视图 `XxxVO`
 - Entity 名 = 表名（下划线自动转驼峰）
@@ -31,27 +42,53 @@ AI：DeepSeek API (OpenAI 兼容)
 - 错误码分段：1xxx 用户 / 2xxx 面试 / 3xxx 面经 / 4xxx AI / 5xxx 文件
 
 ## 统一响应
+
 ```java
 Result<T> { code, message, data }
 // 成功：Result.success(data) 或 Result.success(msg, data)
-// 失败：抛 BusinessException(ResultCode.XXX, msg)
+// 失败：抛 BusinessException(ResultCode.XXX, msg)；禁止硬编码中文消息
 // 全局异常处理：GlobalExceptionHandler 统一包装为 Result
 ```
 
 ## 前端规范
+
 - `<script setup>` + `reactive()` 绑表单 + `el-form rules` 校验
 - API 模块按后端 Controller 一一对应，统一走 `api/index.js` 的 Axios 实例
 - `Result<T>` 的 `code === 200` 算成功，401 清 token 跳登录
 - 样式用 CSS 变量，`<style scoped>` 隔离，Element Plus 覆盖集中在 `variables.css`
+- **Markdown 渲染一律走 `utils/markdown.js` 的 `renderMarkdown()`（marked + DOMPurify 消毒），禁止裸 `v-html`**
+- 页面强制覆盖 5 状态：正常/空数据/加载中/请求错误/操作成功反馈
 
-## 当前状态（2026-08-04）
-- Agent 面试 A~E 修复 + 评测闭环（①）完成：追问相关性均值 95.6、评分偏差 GOOD MAE 3.7/命中 98%（**中/差档评分偏宽**：MID 22%、POOR 32%）、题目-JD 匹配 91.5（基线）
-- **JD 注入已落地**（b655649）：Interviewer 出题注入岗位 JD，JD_GAP 缺口题型基于 JD 与简历差异出题——效果待重跑评测验证（基线 91.5 对比）
-- CI 已集成：3 个需外部环境的集成测试 @Disabled 不进 CI（c662c52），手动删注解运行
-- 下一步候选：②记忆增强 / ③工具化 / ④规划层 / ⑥评分稳定性；生产化评测方案已设计未开工（一/二期，详见会话记录）
-- 详细缺陷清单/评测设施/坑：见项目记忆 interview-agent-eval 与 codebase-map
+## 当前状态（2026-08-10 整改中）
+
+- 按《AI_CODING_SPEC》10 步流程重新梳理：立项文档/功能大纲已锁定（devdocs/），宪法重写完成
+- **整改批次**：A（安全硬伤 5 项，进行中）/ B 状态机健壮性 / C 事务连接池 / D 数据泄漏 / E 限流加固 / F 质量杂项 / G 补测试（详见 `devdocs/功能大纲.md`）
+- 已知未修坑：chunk 外键 CASCADE 未生效（删笔记需代码补删 chunk，F 批）；API 用量日志 userId 未赋值（F 批）
+- 详细问题清单：`AUDIT_REPORT_2026-08-10.md`
+
+## 禁止修改文件（改前必须问用户）
+
+- `CLAUDE.md` / `README.md` / `devdocs/**`
+- `sql/**`（数据库迁移，改库必须新增 V 文件，禁改历史迁移）
+- `src/main/resources/application*.yml`（含 gitignored 的 application-dev.yml）
+- `.env.example` / `pom.xml` / `frontend/package.json` / `.github/workflows/*`
+
+## 测试与验证命令（每次改完必跑）
+
+- 后端：`mvn test`（全量）；快速定位：`mvn test -Dtest=KnowledgeServiceImplTest`（只跑目标类）
+- 前端：`npm run build`（构建无报错即过；无前端测试基建）
+- 浏览器验证：http://localhost:3000 —— 汇报时必须说明点哪个按钮能验证本次改动
+- 汇报格式：做了什么 / 改了哪些文件（路径）/ 怎么验收（命令或页面操作 + 实际输出）
+
+## 代码检查要求（改完自查，再汇报）
+
+1. `/review` 自查：是否动了受保护文件、测试是否覆盖异常分支、有无隐藏边界 bug
+2. commit 前自查 Diff 6 项：文件清单、改动原因、无关冗余改动、原有逻辑误删、硬编码、安全隐患
+3. 改动 >3 文件或动核心链路（状态机/检索管道/鉴权）：先给方案等确认，再动手
+4. 一次只做一件事，禁止顺手改无关文件；禁止重写整个文件，只改被要求的函数
 
 ## Git 提交
+
 ```
 feat: 功能描述
 fix: 修复描述
@@ -59,17 +96,18 @@ refactor: 重构
 docs: 文档
 chore: 构建/配置
 ```
-- **每次功能完成或 bug 修复后立即提交**，不攒到一批再交
-- 一个 commit 只做一件事，不混搭（修 bug 和加功能分开）
+- 每个能跑的功能点立即 commit，不攒批；一个 commit 只做一件事
+- 禁止 `git push --force` / `reset --hard`
 
 ## 禁止事项
+
 - ❌ Entity 暴露到 Controller（用 VO/DTO 转换）
 - ❌ 循环中操作数据库（批量处理）
 - ❌ `System.out.println`（用 Slf4j）
 - ❌ 硬编码中文错误消息（用 ResultCode）
-- ❌ 硬编码 API Key / 密码（放 `application-dev.yml`，已 gitignore）
+- ❌ 硬编码 API Key / 密码 / 密钥（环境变量注入，dev 配置已 gitignore）
 - ❌ 提交 `.idea/` `target/` `node_modules/` `dist/` `*.log`
-- ❌ 前端直接操作 DOM 或 localStorage
+- ❌ 前端直接操作 DOM、裸 `v-html`、localStorage 存敏感数据
 
 ## Token 预算控制
 
