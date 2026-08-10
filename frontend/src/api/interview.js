@@ -1,4 +1,4 @@
-import request from './index'
+import request, { handleUnauthorized } from './index'
 
 /** 创建面试（AI出题） */
 export function startInterview(data) {
@@ -80,6 +80,8 @@ function sseRequest(path, body, onContent, onResult, onError) {
     signal: controller.signal
   }).then(async response => {
     if (!response.ok) {
+      // SSE 不走 axios 拦截器，401 需手动处理：清除登录状态并跳转登录页
+      if (response.status === 401) handleUnauthorized()
       const text = await response.text()
       let msg = text
       try { const err = JSON.parse(text); msg = err.message || text } catch {}
@@ -183,6 +185,8 @@ export function agentChatStream(recordId, message, onMessage, onStatus, onError)
     signal: controller.signal
   }).then(async response => {
     if (!response.ok) {
+      // SSE 不走 axios 拦截器，401 需手动处理：清除登录状态并跳转登录页
+      if (response.status === 401) handleUnauthorized()
       const text = await response.text()
       let msg = text
       try { const err = JSON.parse(text); msg = err.message || text } catch {}
@@ -264,6 +268,8 @@ export function finishInterviewStream(recordId, onContent, onDone, onError) {
     signal: controller.signal
   }).then(async response => {
     if (!response.ok) {
+      // SSE 不走 axios 拦截器，401 需手动处理：清除登录状态并跳转登录页
+      if (response.status === 401) handleUnauthorized()
       const text = await response.text()
       let msg = text
       try {

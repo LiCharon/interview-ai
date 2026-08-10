@@ -1,6 +1,14 @@
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
 
+// 统一 401 处理：清除登录状态并跳转登录页（axios 拦截器与 SSE fetch 共用）
+export function handleUnauthorized() {
+  localStorage.removeItem('token')
+  localStorage.removeItem('username')
+  localStorage.removeItem('userId')
+  window.location.href = '/login'
+}
+
 // 创建 Axios 实例
 const request = axios.create({
   baseURL: '/api',       // 开发时通过 Vite proxy 转发到 localhost:8080
@@ -28,10 +36,7 @@ request.interceptors.response.use(
       ElMessage.error(res.message || '请求失败')
       // 401 未登录 / 1004 Token过期 → 清除登录状态，跳转登录页
       if (res.code === 401 || res.code === 1004) {
-        localStorage.removeItem('token')
-        localStorage.removeItem('username')
-        localStorage.removeItem('userId')
-        window.location.href = '/login'
+        handleUnauthorized()
       }
       return Promise.reject(new Error(res.message))
     }
@@ -42,10 +47,7 @@ request.interceptors.response.use(
       const { status, data } = error.response
       // HTTP 401 → 清除登录状态，跳转登录页
       if (status === 401) {
-        localStorage.removeItem('token')
-        localStorage.removeItem('username')
-        localStorage.removeItem('userId')
-        window.location.href = '/login'
+        handleUnauthorized()
         return Promise.reject(error)
       }
       ElMessage.error(data?.message || `请求失败 (${status})`)
