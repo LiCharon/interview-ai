@@ -30,6 +30,7 @@ public enum ResultCode {
     INTERVIEW_LIMIT_EXCEEDED(2009, "今日面试次数已达上限"),
     AGENT_LOOP_EXCEEDED(2010, "Agent循环次数超限"),
     AGENT_TOOL_ERROR(2011, "Agent工具执行异常"),
+    AGENT_STATE_CONFLICT(2012, "面试状态冲突，请刷新后重试"),
 
     // 业务错误码 3xxx — 面经相关
     EXPERIENCE_NOT_FOUND(3001, "面经不存在"),

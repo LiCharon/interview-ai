@@ -4,6 +4,7 @@ import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.interviewai.common.AgentState;
 import com.interviewai.common.BusinessException;
 import com.interviewai.common.ResultCode;
@@ -308,9 +309,11 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
             }
         }
 
-        // 10. 持久化
+        // 10. 持久化（条件更新：并发下若已被 abort 置为 COMPLETED，本轮对话历史放弃写入，不覆盖结束状态）
         record.setConversationHistory(JSONUtil.toJsonStr(chatHistory));
-        recordMapper.updateById(record);
+        recordMapper.update(record, new LambdaUpdateWrapper<InterviewRecord>()
+                .eq(InterviewRecord::getId, recordId)
+                .ne(InterviewRecord::getAgentState, "COMPLETED"));
     }
 
     /** 校验 Agent 对话请求：归属、状态机、消息非空（同步/流式共用） */
@@ -674,7 +677,14 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         record.setStatus("COMPLETED");
         record.setAgentState(AgentState.COMPLETED.name());
         record.setFinishedAt(LocalDateTime.now());
-        recordMapper.updateById(record);
+        // 条件更新：并发 abort 已提前结束（status=COMPLETED）时，本轮正式结束放弃写入
+        int updated = recordMapper.update(record, new LambdaUpdateWrapper<InterviewRecord>()
+                .eq(InterviewRecord::getId, record.getId())
+                .ne(InterviewRecord::getStatus, "COMPLETED"));
+        if (updated == 0) {
+            log.warn("面试已被并发中止，放弃正常结束写入: recordId={}", record.getId());
+            throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
+        }
 
         log.info("Subagent 面试结束: recordId={}, avgScore={}, state=COMPLETED",
                 record.getId(), avgScore);
@@ -717,8 +727,10 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
     // ==================== 状态机 + 恢复 + 中止 ====================
 
     /**
-     * 状态跳转 —— 白名单校验 + 立即持久化。
-     * 非法跳转直接抛异常，不依赖 LLM 判断。
+     * 状态跳转 —— 白名单校验 + CAS 条件更新（并发抢锁）+ 立即持久化。
+     * 非法跳转直接抛异常，不依赖 LLM 判断；
+     * 条件更新保证"数据库当前状态 == from"才允许跳转，两个并发请求同时提交时
+     * 只有一个能抢到锁，另一个抛 AGENT_STATE_CONFLICT，杜绝双重评分/双重出题。
      */
     private void transitionState(InterviewRecord record, AgentState from, AgentState to) {
         String currentStateStr = record.getAgentState();
@@ -731,8 +743,17 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
             throw new BusinessException(ResultCode.INTERNAL_ERROR,
                     "面试状态异常，请刷新页面重试");
         }
+        // CAS：仅当数据库当前状态仍为 from 时才写入，防止并发请求互相覆盖
+        int updated = recordMapper.update(null, new LambdaUpdateWrapper<InterviewRecord>()
+                .eq(InterviewRecord::getId, record.getId())
+                .eq(InterviewRecord::getAgentState, from.name())
+                .set(InterviewRecord::getAgentState, to.name()));
+        if (updated == 0) {
+            log.error("状态跳转冲突（并发提交）: recordId={}, 期望从 {} 跳转到 {}，数据库状态已被抢先更新",
+                    record.getId(), from, to);
+            throw new BusinessException(ResultCode.AGENT_STATE_CONFLICT);
+        }
         record.setAgentState(to.name());
-        recordMapper.updateById(record);
         log.debug("状态跳转: recordId={}, {} → {}", record.getId(), from, to);
     }
 
@@ -791,7 +812,14 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         record.setAgentState(AgentState.COMPLETED.name());
         record.setFinishedAt(LocalDateTime.now());
         record.setReport("面试已提前结束。完成了 " + answeredCount + " 题，平均分：" + avgScore);
-        recordMapper.updateById(record);
+        // 条件更新：并发正常结束先落库（status=COMPLETED）时中止放弃，互斥不覆盖
+        int updated = recordMapper.update(record, new LambdaUpdateWrapper<InterviewRecord>()
+                .eq(InterviewRecord::getId, recordId)
+                .ne(InterviewRecord::getStatus, "COMPLETED"));
+        if (updated == 0) {
+            log.warn("abort 被并发正常结束抢占，放弃中止: recordId={}", recordId);
+            throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
+        }
 
         log.info("Agent 面试中止: recordId={}, answeredCount={}, avgScore={}",
                 recordId, answeredCount, avgScore);
