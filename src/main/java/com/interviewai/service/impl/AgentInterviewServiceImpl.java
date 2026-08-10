@@ -122,8 +122,9 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         // 1. 校验
         InterviewRecord record = validateAgentChat(userId, recordId, userMessage);
 
-        // 1.6 __resume__ — 恢复会话，返回当前题目不调 LLM
+        // 1.6 __resume__ — 恢复会话，返回当前题目不调 LLM（顺带修复僵尸状态）
         if ("__resume__".equals(userMessage)) {
+            recoverZombieState(recordId);
             return buildResumeResponse(record, recordId);
         }
 
@@ -327,12 +328,15 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         if (!"AGENT".equals(record.getMode()))
             throw new BusinessException(ResultCode.BAD_REQUEST, "该面试不是Agent模式");
 
-        // 状态机校验 —— 只有 AWAITING_ANSWER 状态才能提交回答
+        // 状态机校验 —— 只有 AWAITING_ANSWER 状态才能提交回答（__resume__ 恢复会话除外）
         String currentState = record.getAgentState();
-        if (currentState != null && !AgentState.AWAITING_ANSWER.name().equals(currentState)) {
+        if (currentState != null && !AgentState.AWAITING_ANSWER.name().equals(currentState)
+                && !"__resume__".equals(userMessage)) {
             log.warn("非法状态提交回答: recordId={}, state={}", recordId, currentState);
-            throw new BusinessException(ResultCode.BAD_REQUEST,
-                    "当前状态不允许提交回答，请等待 AI 出题");
+            String msg = AgentState.EVALUATING.name().equals(currentState)
+                    ? "AI 正在评分，请稍候"
+                    : "AI 正在决策下一题，请稍候";
+            throw new BusinessException(ResultCode.BAD_REQUEST, msg);
         }
         if (userMessage == null || userMessage.isBlank()) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "消息不能为空");
@@ -346,8 +350,9 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         InterviewRecord record;
         try {
             record = validateAgentChat(userId, recordId, userMessage);
-            // __resume__ 不调 LLM，同步返回
+            // __resume__ 不调 LLM，同步返回（顺带修复僵尸状态）
             if ("__resume__".equals(userMessage)) {
+                recoverZombieState(recordId);
                 AgentChatResponse resume = buildResumeResponse(record, recordId);
                 for (ChatMessageVO vo : resume.getMessages()) {
                     sendSSEEvent(emitter, "message", vo);
@@ -372,6 +377,9 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
                 emitter.complete();
             } catch (Exception e) {
                 log.error("Agent 流式对话失败: recordId={}", recordId, e);
+                // 状态可能已推进到 EVALUATING/AWAITING_DECISION（异步线程非事务），
+                // 恢复为可回答状态，避免面试永久卡死
+                recoverZombieState(recordId);
                 sendSSEEvent(emitter, "error", Map.of(
                         "message", e.getMessage() != null ? e.getMessage() : "AI 处理失败，请重试"));
                 emitter.complete();
@@ -755,6 +763,18 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         }
         record.setAgentState(to.name());
         log.debug("状态跳转: recordId={}, {} → {}", record.getId(), from, to);
+    }
+
+    /**
+     * 僵尸状态恢复：SSE 异步线程 AI 中途失败后状态可能永久卡 EVALUATING/AWAITING_DECISION，
+     * 统一恢复为 AWAITING_ANSWER（可继续作答）。条件更新行数 0 = 未卡住或已结束，无需处理。
+     */
+    private void recoverZombieState(Long recordId) {
+        recordMapper.update(null, new LambdaUpdateWrapper<InterviewRecord>()
+                .eq(InterviewRecord::getId, recordId)
+                .in(InterviewRecord::getAgentState,
+                        AgentState.EVALUATING.name(), AgentState.AWAITING_DECISION.name())
+                .set(InterviewRecord::getAgentState, AgentState.AWAITING_ANSWER.name()));
     }
 
     /**
