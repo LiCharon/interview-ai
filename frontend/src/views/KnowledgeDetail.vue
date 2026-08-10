@@ -57,7 +57,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { marked } from 'marked'
+import { renderMarkdown } from '../utils/markdown'
 import { ElMessage } from 'element-plus'
 import NavBar from '../components/NavBar.vue'
 import { getKnowledgeDetail, toggleKnowledgePublic } from '../api/knowledge'
@@ -69,7 +69,7 @@ const detail = ref({})
 
 const contentHtml = computed(() => {
   if (!detail.value.content) return ''
-  return marked.parse(detail.value.content)
+  return renderMarkdown(detail.value.content)
 })
 
 onMounted(async () => {

@@ -189,7 +189,7 @@ import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getInterviewDetail, submitAnswer, submitFollowUp, submitAnswerStream, submitFollowUpStream, finishInterviewStream } from '../api/interview'
-import { marked } from 'marked'
+import { renderMarkdown } from '../utils/markdown'
 
 const route = useRoute()
 const router = useRouter()
@@ -354,7 +354,7 @@ function handleSkipFollowUp() {
 
 const renderedStreamingReport = computed(() => {
   if (!streamingReportText.value) return ''
-  return marked.parse(streamingReportText.value)
+  return renderMarkdown(streamingReportText.value)
 })
 
 // 流式报告区域自动滚动到底部

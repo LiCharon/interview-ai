@@ -102,7 +102,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { getInterviewDetail } from '../api/interview'
-import { marked } from 'marked'
+import { renderMarkdown } from '../utils/markdown'
 import NavBar from '../components/NavBar.vue'
 
 const route = useRoute()
@@ -128,7 +128,7 @@ const levelText = computed(() => {
 
 const renderedReport = computed(() => {
   if (!detail.value.report) return ''
-  return marked.parse(detail.value.report)
+  return renderMarkdown(detail.value.report)
 })
 
 const parsedFollowUps = computed(() => {

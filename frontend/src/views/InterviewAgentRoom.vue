@@ -129,7 +129,7 @@ import { ref, reactive, onMounted, nextTick, watch } from 'vue'
 import { useRouter, useRoute, onBeforeRouteLeave } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
-import { marked } from 'marked'
+import { renderMarkdown } from '../utils/markdown'
 import { startAgentInterview, agentChat, agentChatStream, getInterviewDetail } from '../api/interview'
 
 const router = useRouter()
@@ -316,11 +316,6 @@ async function scrollToBottom() {
 }
 
 watch(messages, () => scrollToBottom(), { deep: true })
-
-function renderMarkdown(text) {
-  if (!text) return ''
-  return marked.parse(text)
-}
 
 function typeLabel(type) {
   const map = {

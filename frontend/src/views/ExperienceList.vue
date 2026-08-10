@@ -216,7 +216,7 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { marked } from 'marked'
+import { renderMarkdown } from '../utils/markdown'
 import { ElMessage } from 'element-plus'
 import NavBar from '../components/NavBar.vue'
 import { getExperienceList, getExperienceDetail, searchExperience, getHotExperiences, createExperience } from '../api/experience'
@@ -231,7 +231,7 @@ const aiSummary = ref('')
 
 const aiSummaryHtml = computed(() => {
   if (!aiSummary.value) return ''
-  return marked.parse(aiSummary.value)
+  return renderMarkdown(aiSummary.value)
 })
 
 async function handleSearch() {
@@ -311,7 +311,7 @@ const detail = ref({})
 
 const detailContent = computed(() => {
   if (!detail.value.content) return ''
-  return marked.parse(detail.value.content)
+  return renderMarkdown(detail.value.content)
 })
 
 async function handleRowClick(row) {

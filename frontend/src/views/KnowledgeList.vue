@@ -126,6 +126,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import NavBar from '../components/NavBar.vue'
+import { renderMarkdown } from '../utils/markdown'
 import { getKnowledgeList, ragSearchWithAi, deleteKnowledge } from '../api/knowledge'
 
 const router = useRouter()
@@ -170,24 +171,8 @@ const searchMode = ref(false)
 const searchResults = ref([])
 const aiAnswer = ref('')
 
-// 简单 Markdown → HTML 渲染
-function renderMarkdown(text) {
-  if (!text) return ''
-  return text
-    .replace(/### (.+)/g, '<h4>$1</h4>')
-    .replace(/## (.+)/g, '<h3>$1</h3>')
-    .replace(/# (.+)/g, '<h2>$1</h2>')
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*(.+?)\*/g, '<em>$1</em>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/^- (.+)/gm, '<li>$1</li>')
-    .replace(/(<li>.*<\/li>)/gs, '<ul>$1</ul>')
-    .replace(/\n\n/g, '</p><p>')
-    .replace(/\n/g, '<br>')
-}
-
 const renderedAiAnswer = computed(() => {
-  return '<p>' + renderMarkdown(aiAnswer.value) + '</p>'
+  return renderMarkdown(aiAnswer.value)
 })
 
 async function handleRagSearch() {
