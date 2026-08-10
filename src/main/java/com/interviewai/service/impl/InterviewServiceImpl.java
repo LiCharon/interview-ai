@@ -25,11 +25,13 @@ import com.interviewai.service.InterviewService;
 import com.interviewai.vo.InterviewDetailVO;
 import com.interviewai.vo.KnowledgeVO;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import javax.annotation.Resource;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -61,6 +63,15 @@ public class InterviewServiceImpl implements InterviewService {
 
     @Resource
     private HybridSearchService hybridSearchService;
+
+    @Resource
+    private RedisTemplate<String, Object> redisTemplate;
+
+    /** 幂等锁 key 前缀：idempotent:submit:{userId}:{recordId}（同一面试记录同时只允许一个 AI 操作） */
+    private static final String IDEMPOTENT_KEY_PREFIX = "idempotent:submit:";
+
+    /** 幂等锁 TTL：崩溃兜底（正常路径 finally 释放，不依赖 TTL） */
+    private static final Duration IDEMPOTENT_LOCK_TTL = Duration.ofSeconds(60);
 
     // ==================== 1. 开始面试 ====================
 
@@ -133,48 +144,53 @@ public class InterviewServiceImpl implements InterviewService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public AnswerResultResponse submitAnswer(Long userId, Long recordId, Long questionId, String answer) {
-        // Step 1: 校验面试记录
-        InterviewRecord record = getRecordWithCheck(recordId, userId);
-        if ("COMPLETED".equals(record.getStatus())) {
-            throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
+        tryAcquireSubmitLock(userId, recordId);
+        try {
+            // Step 1: 校验面试记录
+            InterviewRecord record = getRecordWithCheck(recordId, userId);
+            if ("COMPLETED".equals(record.getStatus())) {
+                throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
+            }
+
+            // Step 2: 校验题目
+            InterviewQuestion question = getQuestionWithCheck(questionId, recordId);
+            if (question.getUserAnswer() != null) {
+                throw new BusinessException(ResultCode.QUESTION_ALREADY_ANSWERED);
+            }
+
+            // Step 3: 调 AI 评分
+            JSONObject scoreResult = aiService.scoreAnswer(
+                    question.getQuestion(),
+                    question.getExpectedPoints(),
+                    answer
+            );
+
+            // Step 4: 更新题目
+            BigDecimal totalScore = new BigDecimal(scoreResult.getInt("totalScore"));
+            question.setUserAnswer(answer);
+            question.setScore(totalScore);
+            question.setScoreBreakdown(JSONUtil.toJsonStr(scoreResult));
+            question.setFeedback(scoreResult.getStr("feedback"));
+            question.setSupplement(scoreResult.getStr("supplement"));
+            question.setFollowUpQuestion(scoreResult.getStr("followUpQuestion"));
+            question.setAnsweredAt(LocalDateTime.now());
+
+            questionMapper.updateById(question);
+            log.info("题目评分完成: questionId={}, score={}", questionId, totalScore);
+
+            return AnswerResultResponse.builder()
+                    .totalScore(totalScore)
+                    .correctness(scoreResult.getInt("correctness"))
+                    .depth(scoreResult.getInt("depth"))
+                    .expression(scoreResult.getInt("expression"))
+                    .feedback(scoreResult.getStr("feedback"))
+                    .supplement(scoreResult.getStr("supplement"))
+                    .followUpQuestion("null".equals(scoreResult.getStr("followUpQuestion"))
+                            ? null : scoreResult.getStr("followUpQuestion"))
+                    .build();
+        } finally {
+            releaseSubmitLock(userId, recordId);
         }
-
-        // Step 2: 校验题目
-        InterviewQuestion question = getQuestionWithCheck(questionId, recordId);
-        if (question.getUserAnswer() != null) {
-            throw new BusinessException(ResultCode.QUESTION_ALREADY_ANSWERED);
-        }
-
-        // Step 3: 调 AI 评分
-        JSONObject scoreResult = aiService.scoreAnswer(
-                question.getQuestion(),
-                question.getExpectedPoints(),
-                answer
-        );
-
-        // Step 4: 更新题目
-        BigDecimal totalScore = new BigDecimal(scoreResult.getInt("totalScore"));
-        question.setUserAnswer(answer);
-        question.setScore(totalScore);
-        question.setScoreBreakdown(JSONUtil.toJsonStr(scoreResult));
-        question.setFeedback(scoreResult.getStr("feedback"));
-        question.setSupplement(scoreResult.getStr("supplement"));
-        question.setFollowUpQuestion(scoreResult.getStr("followUpQuestion"));
-        question.setAnsweredAt(LocalDateTime.now());
-
-        questionMapper.updateById(question);
-        log.info("题目评分完成: questionId={}, score={}", questionId, totalScore);
-
-        return AnswerResultResponse.builder()
-                .totalScore(totalScore)
-                .correctness(scoreResult.getInt("correctness"))
-                .depth(scoreResult.getInt("depth"))
-                .expression(scoreResult.getInt("expression"))
-                .feedback(scoreResult.getStr("feedback"))
-                .supplement(scoreResult.getStr("supplement"))
-                .followUpQuestion("null".equals(scoreResult.getStr("followUpQuestion"))
-                        ? null : scoreResult.getStr("followUpQuestion"))
-                .build();
     }
 
     // ==================== 2.5 流式提交回答（SSE） ====================
@@ -184,47 +200,52 @@ public class InterviewServiceImpl implements InterviewService {
     public AnswerResultResponse submitAnswerStream(Long userId, Long recordId,
                                                     Long questionId, String answer,
                                                     Consumer<String> onChunk) {
-        // Step 1: 校验
-        InterviewRecord record = getRecordWithCheck(recordId, userId);
-        if ("COMPLETED".equals(record.getStatus())) {
-            throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
+        tryAcquireSubmitLock(userId, recordId);
+        try {
+            // Step 1: 校验
+            InterviewRecord record = getRecordWithCheck(recordId, userId);
+            if ("COMPLETED".equals(record.getStatus())) {
+                throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
+            }
+
+            InterviewQuestion question = getQuestionWithCheck(questionId, recordId);
+            if (question.getUserAnswer() != null) {
+                throw new BusinessException(ResultCode.QUESTION_ALREADY_ANSWERED);
+            }
+
+            // Step 2: 流式 AI 评分
+            JSONObject scoreResult = aiService.scoreAnswerStream(
+                    question.getQuestion(),
+                    question.getExpectedPoints(),
+                    answer,
+                    onChunk);
+
+            // Step 3: 更新题目
+            BigDecimal totalScore = new BigDecimal(scoreResult.getInt("totalScore"));
+            question.setUserAnswer(answer);
+            question.setScore(totalScore);
+            question.setScoreBreakdown(JSONUtil.toJsonStr(scoreResult));
+            question.setFeedback(scoreResult.getStr("feedback"));
+            question.setSupplement(scoreResult.getStr("supplement"));
+            question.setFollowUpQuestion(scoreResult.getStr("followUpQuestion"));
+            question.setAnsweredAt(LocalDateTime.now());
+            questionMapper.updateById(question);
+
+            log.info("流式评分完成: questionId={}, score={}", questionId, totalScore);
+
+            return AnswerResultResponse.builder()
+                    .totalScore(totalScore)
+                    .correctness(scoreResult.getInt("correctness"))
+                    .depth(scoreResult.getInt("depth"))
+                    .expression(scoreResult.getInt("expression"))
+                    .feedback(scoreResult.getStr("feedback"))
+                    .supplement(scoreResult.getStr("supplement"))
+                    .followUpQuestion("null".equals(scoreResult.getStr("followUpQuestion"))
+                            ? null : scoreResult.getStr("followUpQuestion"))
+                    .build();
+        } finally {
+            releaseSubmitLock(userId, recordId);
         }
-
-        InterviewQuestion question = getQuestionWithCheck(questionId, recordId);
-        if (question.getUserAnswer() != null) {
-            throw new BusinessException(ResultCode.QUESTION_ALREADY_ANSWERED);
-        }
-
-        // Step 2: 流式 AI 评分
-        JSONObject scoreResult = aiService.scoreAnswerStream(
-                question.getQuestion(),
-                question.getExpectedPoints(),
-                answer,
-                onChunk);
-
-        // Step 3: 更新题目
-        BigDecimal totalScore = new BigDecimal(scoreResult.getInt("totalScore"));
-        question.setUserAnswer(answer);
-        question.setScore(totalScore);
-        question.setScoreBreakdown(JSONUtil.toJsonStr(scoreResult));
-        question.setFeedback(scoreResult.getStr("feedback"));
-        question.setSupplement(scoreResult.getStr("supplement"));
-        question.setFollowUpQuestion(scoreResult.getStr("followUpQuestion"));
-        question.setAnsweredAt(LocalDateTime.now());
-        questionMapper.updateById(question);
-
-        log.info("流式评分完成: questionId={}, score={}", questionId, totalScore);
-
-        return AnswerResultResponse.builder()
-                .totalScore(totalScore)
-                .correctness(scoreResult.getInt("correctness"))
-                .depth(scoreResult.getInt("depth"))
-                .expression(scoreResult.getInt("expression"))
-                .feedback(scoreResult.getStr("feedback"))
-                .supplement(scoreResult.getStr("supplement"))
-                .followUpQuestion("null".equals(scoreResult.getStr("followUpQuestion"))
-                        ? null : scoreResult.getStr("followUpQuestion"))
-                .build();
     }
 
     // ==================== 3. 结束面试 ====================
@@ -232,59 +253,64 @@ public class InterviewServiceImpl implements InterviewService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public String finishInterview(Long userId, Long recordId) {
-        // Step 1: 校验
-        InterviewRecord record = getRecordWithCheck(recordId, userId);
-        if ("COMPLETED".equals(record.getStatus())) {
-            throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
-        }
-
-        // Step 2: 查询所有题目
-        List<InterviewQuestion> questions = questionMapper.selectList(
-                new LambdaQueryWrapper<InterviewQuestion>()
-                        .eq(InterviewQuestion::getRecordId, recordId)
-                        .orderByAsc(InterviewQuestion::getQuestionOrder));
-
-        // Step 3: 汇总所有 Q&A 为 JSON（给 AI 生成报告用）
-        JSONArray questionsJson = new JSONArray();
-        BigDecimal totalScore = BigDecimal.ZERO;
-        int answeredCount = 0;
-
-        for (InterviewQuestion q : questions) {
-            JSONObject item = new JSONObject();
-            item.put("question", q.getQuestion());
-            item.put("type", q.getQuestionType());
-            item.put("answer", q.getUserAnswer() != null ? q.getUserAnswer() : "未作答");
-            item.put("score", q.getScore());
-            item.put("feedback", q.getFeedback());
-            questionsJson.add(item);
-
-            if (q.getScore() != null) {
-                totalScore = totalScore.add(q.getScore());
-                answeredCount++;
+        tryAcquireSubmitLock(userId, recordId);
+        try {
+            // Step 1: 校验
+            InterviewRecord record = getRecordWithCheck(recordId, userId);
+            if ("COMPLETED".equals(record.getStatus())) {
+                throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
             }
+
+            // Step 2: 查询所有题目
+            List<InterviewQuestion> questions = questionMapper.selectList(
+                    new LambdaQueryWrapper<InterviewQuestion>()
+                            .eq(InterviewQuestion::getRecordId, recordId)
+                            .orderByAsc(InterviewQuestion::getQuestionOrder));
+
+            // Step 3: 汇总所有 Q&A 为 JSON（给 AI 生成报告用）
+            JSONArray questionsJson = new JSONArray();
+            BigDecimal totalScore = BigDecimal.ZERO;
+            int answeredCount = 0;
+
+            for (InterviewQuestion q : questions) {
+                JSONObject item = new JSONObject();
+                item.put("question", q.getQuestion());
+                item.put("type", q.getQuestionType());
+                item.put("answer", q.getUserAnswer() != null ? q.getUserAnswer() : "未作答");
+                item.put("score", q.getScore());
+                item.put("feedback", q.getFeedback());
+                questionsJson.add(item);
+
+                if (q.getScore() != null) {
+                    totalScore = totalScore.add(q.getScore());
+                    answeredCount++;
+                }
+            }
+
+            // Step 4: 调 AI 生成报告
+            String report = aiService.generateReport(
+                    record.getPosition(),
+                    record.getCompany(),
+                    record.getDifficulty(),
+                    record.getJobType(),
+                    questionsJson.toString()
+            );
+
+            // Step 5: 更新面试记录
+            record.setReport(report);
+            record.setTotalScore(answeredCount > 0
+                    ? totalScore.divide(new BigDecimal(answeredCount), 2, BigDecimal.ROUND_HALF_UP)
+                    : BigDecimal.ZERO);
+            record.setStatus("COMPLETED");
+            record.setFinishedAt(LocalDateTime.now());
+
+            recordMapper.updateById(record);
+            log.info("面试结束，报告生成完成: recordId={}, avgScore={}", recordId, record.getTotalScore());
+
+            return report;
+        } finally {
+            releaseSubmitLock(userId, recordId);
         }
-
-        // Step 4: 调 AI 生成报告
-        String report = aiService.generateReport(
-                record.getPosition(),
-                record.getCompany(),
-                record.getDifficulty(),
-                record.getJobType(),
-                questionsJson.toString()
-        );
-
-        // Step 5: 更新面试记录
-        record.setReport(report);
-        record.setTotalScore(answeredCount > 0
-                ? totalScore.divide(new BigDecimal(answeredCount), 2, BigDecimal.ROUND_HALF_UP)
-                : BigDecimal.ZERO);
-        record.setStatus("COMPLETED");
-        record.setFinishedAt(LocalDateTime.now());
-
-        recordMapper.updateById(record);
-        log.info("面试结束，报告生成完成: recordId={}, avgScore={}", recordId, record.getTotalScore());
-
-        return report;
     }
 
     // ==================== 3.5 流式结束面试（SSE） ====================
@@ -301,62 +327,67 @@ public class InterviewServiceImpl implements InterviewService {
     @Transactional(rollbackFor = Exception.class)
     public String finishInterviewStream(Long userId, Long recordId,
                                         Consumer<String> onChunk) {
-        // Step 1: 校验
-        InterviewRecord record = getRecordWithCheck(recordId, userId);
-        if ("COMPLETED".equals(record.getStatus())) {
-            throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
-        }
-
-        // Step 2: 查询所有题目
-        List<InterviewQuestion> questions = questionMapper.selectList(
-                new LambdaQueryWrapper<InterviewQuestion>()
-                        .eq(InterviewQuestion::getRecordId, recordId)
-                        .orderByAsc(InterviewQuestion::getQuestionOrder));
-
-        // Step 3: 汇总 Q&A
-        JSONArray questionsJson = new JSONArray();
-        BigDecimal totalScore = BigDecimal.ZERO;
-        int answeredCount = 0;
-
-        for (InterviewQuestion q : questions) {
-            JSONObject item = new JSONObject();
-            item.put("question", q.getQuestion());
-            item.put("type", q.getQuestionType());
-            item.put("answer", q.getUserAnswer() != null ? q.getUserAnswer() : "未作答");
-            item.put("score", q.getScore());
-            item.put("feedback", q.getFeedback());
-            questionsJson.add(item);
-
-            if (q.getScore() != null) {
-                totalScore = totalScore.add(q.getScore());
-                answeredCount++;
+        tryAcquireSubmitLock(userId, recordId);
+        try {
+            // Step 1: 校验
+            InterviewRecord record = getRecordWithCheck(recordId, userId);
+            if ("COMPLETED".equals(record.getStatus())) {
+                throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
             }
+
+            // Step 2: 查询所有题目
+            List<InterviewQuestion> questions = questionMapper.selectList(
+                    new LambdaQueryWrapper<InterviewQuestion>()
+                            .eq(InterviewQuestion::getRecordId, recordId)
+                            .orderByAsc(InterviewQuestion::getQuestionOrder));
+
+            // Step 3: 汇总 Q&A
+            JSONArray questionsJson = new JSONArray();
+            BigDecimal totalScore = BigDecimal.ZERO;
+            int answeredCount = 0;
+
+            for (InterviewQuestion q : questions) {
+                JSONObject item = new JSONObject();
+                item.put("question", q.getQuestion());
+                item.put("type", q.getQuestionType());
+                item.put("answer", q.getUserAnswer() != null ? q.getUserAnswer() : "未作答");
+                item.put("score", q.getScore());
+                item.put("feedback", q.getFeedback());
+                questionsJson.add(item);
+
+                if (q.getScore() != null) {
+                    totalScore = totalScore.add(q.getScore());
+                    answeredCount++;
+                }
+            }
+
+            // Step 4: 流式生成报告
+            String report = aiService.generateReportStream(
+                    record.getPosition(),
+                    record.getCompany(),
+                    record.getDifficulty(),
+                    record.getJobType(),
+                    questionsJson.toString(),
+                    onChunk  // 每生成一段文字就回调，由 Controller 推送给前端
+            );
+
+            // Step 5: 保存
+            BigDecimal avgScore = answeredCount > 0
+                    ? totalScore.divide(new BigDecimal(answeredCount), 2, BigDecimal.ROUND_HALF_UP)
+                    : BigDecimal.ZERO;
+
+            record.setReport(report);
+            record.setTotalScore(avgScore);
+            record.setStatus("COMPLETED");
+            record.setFinishedAt(LocalDateTime.now());
+
+            recordMapper.updateById(record);
+            log.info("流式面试报告生成完成: recordId={}, avgScore={}", recordId, avgScore);
+
+            return avgScore.toString();
+        } finally {
+            releaseSubmitLock(userId, recordId);
         }
-
-        // Step 4: 流式生成报告
-        String report = aiService.generateReportStream(
-                record.getPosition(),
-                record.getCompany(),
-                record.getDifficulty(),
-                record.getJobType(),
-                questionsJson.toString(),
-                onChunk  // 每生成一段文字就回调，由 Controller 推送给前端
-        );
-
-        // Step 5: 保存
-        BigDecimal avgScore = answeredCount > 0
-                ? totalScore.divide(new BigDecimal(answeredCount), 2, BigDecimal.ROUND_HALF_UP)
-                : BigDecimal.ZERO;
-
-        record.setReport(report);
-        record.setTotalScore(avgScore);
-        record.setStatus("COMPLETED");
-        record.setFinishedAt(LocalDateTime.now());
-
-        recordMapper.updateById(record);
-        log.info("流式面试报告生成完成: recordId={}, avgScore={}", recordId, avgScore);
-
-        return avgScore.toString();
     }
 
     // ==================== 4. 查看面试详情 ====================
@@ -448,43 +479,48 @@ public class InterviewServiceImpl implements InterviewService {
     @Transactional(rollbackFor = Exception.class)
     public FollowUpResultResponse submitFollowUp(Long userId, Long recordId,
                                                   Long questionId, String answer) {
-        // Step 1: 校验
-        InterviewRecord record = getRecordWithCheck(recordId, userId);
-        if ("COMPLETED".equals(record.getStatus())) {
-            throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
+        tryAcquireSubmitLock(userId, recordId);
+        try {
+            // Step 1: 校验
+            InterviewRecord record = getRecordWithCheck(recordId, userId);
+            if ("COMPLETED".equals(record.getStatus())) {
+                throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
+            }
+
+            InterviewQuestion question = getQuestionWithCheck(questionId, recordId);
+            if (question.getFollowUpQuestion() == null
+                    || "null".equals(question.getFollowUpQuestion())) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "该题无追问");
+            }
+            if (question.getFollowUpAnswer() != null) {
+                throw new BusinessException(ResultCode.QUESTION_ALREADY_ANSWERED);
+            }
+
+            // Step 2: AI 评分
+            JSONObject scoreResult = aiService.scoreFollowUp(
+                    question.getQuestion(),
+                    question.getFollowUpQuestion(),
+                    question.getExpectedPoints(),
+                    answer);
+
+            // Step 3: 更新题目
+            BigDecimal totalScore = new BigDecimal(scoreResult.getInt("totalScore"));
+            question.setFollowUpAnswer(answer);
+            question.setFollowUpScore(totalScore);
+            question.setFollowUpFeedback(scoreResult.getStr("feedback"));
+            question.setFollowUpAnsweredAt(LocalDateTime.now());
+            questionMapper.updateById(question);
+
+            log.info("追问评分完成: questionId={}, followUpScore={}", questionId, totalScore);
+
+            return FollowUpResultResponse.builder()
+                    .totalScore(totalScore)
+                    .feedback(scoreResult.getStr("feedback"))
+                    .supplement(scoreResult.getStr("supplement"))
+                    .build();
+        } finally {
+            releaseSubmitLock(userId, recordId);
         }
-
-        InterviewQuestion question = getQuestionWithCheck(questionId, recordId);
-        if (question.getFollowUpQuestion() == null
-                || "null".equals(question.getFollowUpQuestion())) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "该题无追问");
-        }
-        if (question.getFollowUpAnswer() != null) {
-            throw new BusinessException(ResultCode.QUESTION_ALREADY_ANSWERED);
-        }
-
-        // Step 2: AI 评分
-        JSONObject scoreResult = aiService.scoreFollowUp(
-                question.getQuestion(),
-                question.getFollowUpQuestion(),
-                question.getExpectedPoints(),
-                answer);
-
-        // Step 3: 更新题目
-        BigDecimal totalScore = new BigDecimal(scoreResult.getInt("totalScore"));
-        question.setFollowUpAnswer(answer);
-        question.setFollowUpScore(totalScore);
-        question.setFollowUpFeedback(scoreResult.getStr("feedback"));
-        question.setFollowUpAnsweredAt(LocalDateTime.now());
-        questionMapper.updateById(question);
-
-        log.info("追问评分完成: questionId={}, followUpScore={}", questionId, totalScore);
-
-        return FollowUpResultResponse.builder()
-                .totalScore(totalScore)
-                .feedback(scoreResult.getStr("feedback"))
-                .supplement(scoreResult.getStr("supplement"))
-                .build();
     }
 
     // ==================== 7.5 流式提交追问（SSE） ====================
@@ -494,41 +530,46 @@ public class InterviewServiceImpl implements InterviewService {
     public FollowUpResultResponse submitFollowUpStream(Long userId, Long recordId,
                                                         Long questionId, String answer,
                                                         Consumer<String> onChunk) {
-        InterviewRecord record = getRecordWithCheck(recordId, userId);
-        if ("COMPLETED".equals(record.getStatus())) {
-            throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
+        tryAcquireSubmitLock(userId, recordId);
+        try {
+            InterviewRecord record = getRecordWithCheck(recordId, userId);
+            if ("COMPLETED".equals(record.getStatus())) {
+                throw new BusinessException(ResultCode.INTERVIEW_ALREADY_COMPLETED);
+            }
+
+            InterviewQuestion question = getQuestionWithCheck(questionId, recordId);
+            if (question.getFollowUpQuestion() == null
+                    || "null".equals(question.getFollowUpQuestion())) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "该题无追问");
+            }
+            if (question.getFollowUpAnswer() != null) {
+                throw new BusinessException(ResultCode.QUESTION_ALREADY_ANSWERED);
+            }
+
+            JSONObject scoreResult = aiService.scoreFollowUpStream(
+                    question.getQuestion(),
+                    question.getFollowUpQuestion(),
+                    question.getExpectedPoints(),
+                    answer,
+                    onChunk);
+
+            BigDecimal totalScore = new BigDecimal(scoreResult.getInt("totalScore"));
+            question.setFollowUpAnswer(answer);
+            question.setFollowUpScore(totalScore);
+            question.setFollowUpFeedback(scoreResult.getStr("feedback"));
+            question.setFollowUpAnsweredAt(LocalDateTime.now());
+            questionMapper.updateById(question);
+
+            log.info("流式追问评分完成: questionId={}, followUpScore={}", questionId, totalScore);
+
+            return FollowUpResultResponse.builder()
+                    .totalScore(totalScore)
+                    .feedback(scoreResult.getStr("feedback"))
+                    .supplement(scoreResult.getStr("supplement"))
+                    .build();
+        } finally {
+            releaseSubmitLock(userId, recordId);
         }
-
-        InterviewQuestion question = getQuestionWithCheck(questionId, recordId);
-        if (question.getFollowUpQuestion() == null
-                || "null".equals(question.getFollowUpQuestion())) {
-            throw new BusinessException(ResultCode.BAD_REQUEST, "该题无追问");
-        }
-        if (question.getFollowUpAnswer() != null) {
-            throw new BusinessException(ResultCode.QUESTION_ALREADY_ANSWERED);
-        }
-
-        JSONObject scoreResult = aiService.scoreFollowUpStream(
-                question.getQuestion(),
-                question.getFollowUpQuestion(),
-                question.getExpectedPoints(),
-                answer,
-                onChunk);
-
-        BigDecimal totalScore = new BigDecimal(scoreResult.getInt("totalScore"));
-        question.setFollowUpAnswer(answer);
-        question.setFollowUpScore(totalScore);
-        question.setFollowUpFeedback(scoreResult.getStr("feedback"));
-        question.setFollowUpAnsweredAt(LocalDateTime.now());
-        questionMapper.updateById(question);
-
-        log.info("流式追问评分完成: questionId={}, followUpScore={}", questionId, totalScore);
-
-        return FollowUpResultResponse.builder()
-                .totalScore(totalScore)
-                .feedback(scoreResult.getStr("feedback"))
-                .supplement(scoreResult.getStr("supplement"))
-                .build();
     }
 
     // ==================== 8. 薄弱点分析 ====================
@@ -660,6 +701,40 @@ public class InterviewServiceImpl implements InterviewService {
         vo.setUpdatedAt(entry.getUpdatedAt());
 
         return vo;
+    }
+
+    // ==================== 幂等锁（防重复提交） ====================
+
+    /**
+     * 获取幂等锁 —— SETNX 原子抢占。
+     * key = idempotent:submit:{userId}:{recordId}：同一面试记录同时只允许一个 AI 操作
+     * （连点提交答案/结束面试 → 第二次被拒，不重复计费；与状态机 CAS 互不干扰）。
+     * 抢锁失败 → 抛"请勿重复提交"；Redis 异常 → fail-open 放行（与限流一致：
+     * 宁可多调一次 AI 也不阻断主流程）。
+     */
+    private void tryAcquireSubmitLock(Long userId, Long recordId) {
+        String key = IDEMPOTENT_KEY_PREFIX + userId + ":" + recordId;
+        try {
+            Boolean locked = redisTemplate.opsForValue()
+                    .setIfAbsent(key, "1", IDEMPOTENT_LOCK_TTL);
+            if (!Boolean.TRUE.equals(locked)) {
+                log.warn("重复提交被拦截: userId={}, recordId={}", userId, recordId);
+                throw new BusinessException(ResultCode.REQUEST_IN_PROGRESS);
+            }
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            log.error("幂等锁 Redis 异常，放行请求: userId={}, recordId={}", userId, recordId, e);
+        }
+    }
+
+    /** 释放幂等锁（正常/异常路径都在 finally 调用；释放失败靠 TTL 兜底） */
+    private void releaseSubmitLock(Long userId, Long recordId) {
+        try {
+            redisTemplate.delete(IDEMPOTENT_KEY_PREFIX + userId + ":" + recordId);
+        } catch (Exception e) {
+            log.warn("幂等锁释放失败，依赖 TTL 兜底: userId={}, recordId={}", userId, recordId, e);
+        }
     }
 
     // ==================== 私有工具方法 ====================

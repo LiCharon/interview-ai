@@ -31,6 +31,7 @@ public enum ResultCode {
     AGENT_LOOP_EXCEEDED(2010, "Agent循环次数超限"),
     AGENT_TOOL_ERROR(2011, "Agent工具执行异常"),
     AGENT_STATE_CONFLICT(2012, "面试状态冲突，请刷新后重试"),
+    REQUEST_IN_PROGRESS(2013, "操作处理中，请勿重复提交"),
 
     // 业务错误码 3xxx — 面经相关
     EXPERIENCE_NOT_FOUND(3001, "面经不存在"),
