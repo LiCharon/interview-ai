@@ -63,8 +63,9 @@ knife4j:
     language: zh_cn
 
 # JWT 配置（敏感信息请在 application-dev.yml 中覆盖）
+# 注：不设公开兜底值——非 dev 环境未配置 JWT_SECRET 时 JwtSecretValidator 拒绝启动
 jwt:
-  secret: your-jwt-secret-here
+  secret: ${JWT_SECRET:}
   expiration: 86400000  # 24小时，单位毫秒
 
 # DeepSeek API 配置（敏感信息请在 application-dev.yml 中覆盖）
