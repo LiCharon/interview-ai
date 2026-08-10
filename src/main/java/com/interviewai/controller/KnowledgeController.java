@@ -4,12 +4,8 @@ import com.interviewai.annotation.RateLimit;
 import com.interviewai.common.Result;
 import com.interviewai.dto.request.CreateKnowledgeRequest;
 import com.interviewai.dto.request.UpdateKnowledgeRequest;
-import com.interviewai.entity.KnowledgeEntry;
-import com.interviewai.mapper.KnowledgeEntryMapper;
-import com.interviewai.service.EmbeddingService;
 import com.interviewai.service.HybridSearchService;
 import com.interviewai.service.KnowledgeService;
-import com.interviewai.utils.EmbeddingClient;
 import com.interviewai.vo.KnowledgeVO;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -22,9 +18,7 @@ import javax.annotation.Resource;
 import javax.validation.Valid;
 import javax.validation.constraints.Max;
 import javax.validation.constraints.Min;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -39,15 +33,6 @@ public class KnowledgeController {
 
     @Resource
     private KnowledgeService knowledgeService;
-
-    @Resource
-    private KnowledgeEntryMapper knowledgeEntryMapper;
-
-    @Resource
-    private EmbeddingClient embeddingClient;
-
-    @Resource
-    private EmbeddingService embeddingService;
 
     @Resource
     private HybridSearchService hybridSearchService;
@@ -220,36 +205,4 @@ public class KnowledgeController {
         return Result.success("正在后台为 " + count + " 条笔记生成向量，请稍后刷新页面验证");
     }
 
-    @RateLimit(key = "knowledge_debug", count = 10, time = 1, timeUnit = TimeUnit.DAYS,
-               message = "调试接口每日限 10 次")
-    @PostMapping("/{id}/sync-embed")
-    @Operation(summary = "同步生成 Embedding（调试用）", description = "直接调用硅基流动生成向量并返回结果，用于排查问题")
-    public Result<Object> syncEmbed(
-            @Parameter(description = "笔记ID") @PathVariable Long id,
-            @Parameter(description = "用户ID（从Token解析）") @RequestAttribute("userId") Long userId) {
-        KnowledgeEntry entry = knowledgeEntryMapper.selectById(id);
-        if (entry == null) {
-            return Result.fail(404, "笔记不存在");
-        }
-        if (!entry.getUserId().equals(userId)) {
-            return Result.fail(403, "无权访问");
-        }
-
-        Map<String, Object> debug = new HashMap<>();
-        debug.put("contentLength", entry.getContent().length());
-
-        try {
-            float[] embedding = embeddingClient.embed(entry.getContent());
-            debug.put("embeddingDim", embedding.length);
-            // 保存
-            entry.setEmbedding(embeddingService.serializeEmbedding(embedding));
-            knowledgeEntryMapper.updateById(entry);
-            debug.put("status", "SUCCESS");
-        } catch (Exception e) {
-            debug.put("status", "FAILED");
-            debug.put("error", e.getClass().getSimpleName() + ": " + e.getMessage());
-        }
-
-        return Result.success(debug);
-    }
 }

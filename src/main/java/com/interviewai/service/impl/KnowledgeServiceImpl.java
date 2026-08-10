@@ -49,6 +49,9 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     @Resource
     private HybridSearchService hybridSearchService;
 
+    @Resource
+    private com.interviewai.utils.EmbeddingClient embeddingClient;
+
     @Override
     public PageResult<KnowledgeVO> list(Long userId, String category, String keyword, int page, int size) {
         LambdaQueryWrapper<KnowledgeEntry> wrapper = new LambdaQueryWrapper<>();
@@ -373,6 +376,34 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         }
         log.info("修复 embedding: 共 {} 条笔记需要处理，成功 {}", entries.size(), count);
         return count;
+    }
+
+    @Override
+    public Map<String, Object> syncEmbedding(Long id, Long userId) {
+        KnowledgeEntry entry = knowledgeEntryMapper.selectById(id);
+        if (entry == null) {
+            throw new BusinessException(ResultCode.KNOWLEDGE_NOT_FOUND);
+        }
+        if (!entry.getUserId().equals(userId)) {
+            throw new BusinessException(ResultCode.KNOWLEDGE_NOT_BELONG);
+        }
+
+        Map<String, Object> debug = new HashMap<>();
+        debug.put("contentLength", entry.getContent().length());
+
+        try {
+            float[] embedding = embeddingClient.embed(entry.getContent());
+            debug.put("embeddingDim", embedding.length);
+            entry.setEmbedding(embeddingService.serializeEmbedding(embedding));
+            knowledgeEntryMapper.updateById(entry);
+            debug.put("status", "SUCCESS");
+        } catch (Exception e) {
+            log.error("同步生成 embedding 失败: entryId={}", id, e);
+            debug.put("status", "FAILED");
+            // 只回传异常类型，不把内部消息（可能含 SQL/密钥/堆栈细节）暴露给客户端
+            debug.put("errorType", e.getClass().getSimpleName());
+        }
+        return debug;
     }
 
     @Override

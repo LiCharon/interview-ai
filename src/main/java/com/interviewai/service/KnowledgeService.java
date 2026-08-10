@@ -6,6 +6,7 @@ import com.interviewai.dto.request.UpdateKnowledgeRequest;
 import com.interviewai.vo.KnowledgeVO;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 知识库笔记服务接口
@@ -50,4 +51,7 @@ public interface KnowledgeService {
 
     /** 修复缺失的 embedding（对所有笔记） */
     int repairEmbeddings(Long userId);
+
+    /** 同步生成单条笔记的 embedding 并返回调试信息（仅 dev 调试接口用） */
+    Map<String, Object> syncEmbedding(Long id, Long userId);
 }
