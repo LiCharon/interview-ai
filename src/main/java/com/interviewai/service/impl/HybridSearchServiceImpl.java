@@ -19,6 +19,7 @@ import com.interviewai.utils.RerankerClient;
 import com.interviewai.utils.RagasMetrics;
 import com.interviewai.vo.KnowledgeVO;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
@@ -80,6 +81,7 @@ public class HybridSearchServiceImpl implements HybridSearchService {
     // ==================== 混合检索 ====================
 
     @Override
+    @Cacheable(cacheNames = "hybridSearch", keyGenerator = "cacheKeyGenerator", sync = true)
     public List<KnowledgeVO> hybridSearch(String keyword, Long userId, int topK) {
         // Step 1: 加载该用户所有笔记
         List<KnowledgeEntry> allEntries = knowledgeEntryMapper.selectList(

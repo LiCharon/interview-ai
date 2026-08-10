@@ -15,6 +15,7 @@ import com.interviewai.service.AiService;
 import com.interviewai.service.EmbeddingService;
 import com.interviewai.service.HybridSearchService;
 import com.interviewai.service.KnowledgeService;
+import com.interviewai.service.SemanticCacheService;
 import com.interviewai.utils.Bm25Index;
 import com.interviewai.utils.ContentCleaner;
 import com.interviewai.vo.KnowledgeVO;
@@ -51,6 +52,9 @@ public class KnowledgeServiceImpl implements KnowledgeService {
 
     @Resource
     private com.interviewai.utils.EmbeddingClient embeddingClient;
+
+    @Resource
+    private SemanticCacheService semanticCacheService;
 
     @Override
     public PageResult<KnowledgeVO> list(Long userId, String category, String keyword, int page, int size) {
@@ -118,6 +122,9 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         // 异步生成 embedding（不阻塞创建响应）
         embeddingService.generateAndSave(entry);
 
+        // 笔记变更 → 历史问答失效（简单版全清：单用户缓存量小，毫秒级）
+        semanticCacheService.clearUserCache(userId);
+
         return toVO(entry);
     }
 
@@ -163,6 +170,9 @@ public class KnowledgeServiceImpl implements KnowledgeService {
             embeddingService.generateAndSave(entry);
         }
 
+        // 笔记变更 → 历史问答失效（简单版全清：单用户缓存量小，毫秒级）
+        semanticCacheService.clearUserCache(userId);
+
         return toVO(entry);
     }
 
@@ -177,6 +187,10 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         }
         knowledgeEntryMapper.deleteById(id);
         bm25Index.removeDocument(id);
+
+        // 笔记变更 → 历史问答失效（简单版全清：单用户缓存量小，毫秒级）
+        semanticCacheService.clearUserCache(userId);
+
         log.info("知识库笔记删除成功: id={}", id);
     }
 
@@ -202,6 +216,19 @@ public class KnowledgeServiceImpl implements KnowledgeService {
 
     @Override
     public Object ragSearchWithSummary(String keyword, Long userId, int topK) {
+        // Step 0: 语义缓存（三层缓存中的第 2 层）
+        // 开放问答问法多变，精确 key 命中率低 → query 向量与缓存历史 query 比余弦，
+        // ≥ 阈值(0.90) 直接复用完整回答：跳过 LLM 改写 + 多路召回 + Reranker + AI 总结。
+        // 阈值宁严勿松：漏命中走全链路可接受，错命中返回过时回答不可接受。
+        SemanticCacheService.SemanticCacheEntry cached = semanticCacheService.lookup(keyword, userId);
+        if (cached != null) {
+            Map<String, Object> hit = new HashMap<>();
+            hit.put("results", cached.getSources());
+            hit.put("aiAnswer", cached.getAnswer());
+            hit.put("cacheHit", true); // 调试/验收可见，前端不消费该字段
+            return hit;
+        }
+
         List<KnowledgeVO> results = ragSearch(keyword, userId, topK);
         Map<String, Object> resultMap = new HashMap<>();
         resultMap.put("results", results);
@@ -228,6 +255,8 @@ public class KnowledgeServiceImpl implements KnowledgeService {
             try {
                 String aiAnswer = aiService.ragSearchSummary(keyword, ctx.toString());
                 resultMap.put("aiAnswer", aiAnswer);
+                // 回答成功 → 写入语义缓存（query 向量 + 完整回答 + 来源），下次同义问法直接复用
+                semanticCacheService.save(keyword, aiAnswer, buildSources(results), userId);
             } catch (Exception e) {
                 log.error("AI 搜索问答生成失败", e);
                 resultMap.put("aiAnswer", "AI 回答生成失败，请稍后重试");
@@ -244,6 +273,24 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         }
 
         return resultMap;
+    }
+
+    /**
+     * 来源笔记 → 缓存用精简字段（只存展示字段，不含 content 正文，控制缓存体积）
+     */
+    private List<Map<String, Object>> buildSources(List<KnowledgeVO> results) {
+        return results.stream().map(vo -> {
+            Map<String, Object> m = new HashMap<>();
+            m.put("id", vo.getId());
+            m.put("title", vo.getTitle());
+            m.put("similarityScore", vo.getSimilarityScore());
+            m.put("category", vo.getCategory());
+            m.put("categoryName", vo.getCategoryName());
+            m.put("tags", vo.getTags());
+            m.put("isPublic", vo.getIsPublic());
+            m.put("updatedAt", vo.getUpdatedAt() != null ? vo.getUpdatedAt().toString() : null);
+            return m;
+        }).collect(java.util.stream.Collectors.toList());
     }
 
     @Override

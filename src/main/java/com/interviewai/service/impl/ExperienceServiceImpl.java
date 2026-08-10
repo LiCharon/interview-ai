@@ -12,6 +12,7 @@ import com.interviewai.mapper.ExperienceMapper;
 import com.interviewai.service.AiService;
 import com.interviewai.service.ExperienceService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
@@ -52,12 +53,13 @@ public class ExperienceServiceImpl implements ExperienceService {
     }
 
     @Override
+    @Cacheable(cacheNames = "experienceDetail", keyGenerator = "cacheKeyGenerator", sync = true)
     public InterviewExperience getDetail(Long id) {
         InterviewExperience experience = experienceMapper.selectById(id);
         if (experience == null) {
             throw new BusinessException(ResultCode.EXPERIENCE_NOT_FOUND);
         }
-        // 浏览数 +1
+        // 浏览数 +1（缓存命中时跳过；TTL 5 分钟内不重复计数，对热数据防刷有利）
         experience.setViewCount(experience.getViewCount() + 1);
         experienceMapper.updateById(experience);
         return experience;
@@ -99,6 +101,7 @@ public class ExperienceServiceImpl implements ExperienceService {
     }
 
     @Override
+    @Cacheable(cacheNames = "experienceHot", keyGenerator = "cacheKeyGenerator", sync = true)
     public List<InterviewExperience> getHot(int limit) {
         return experienceMapper.selectList(
                 new LambdaQueryWrapper<InterviewExperience>()
