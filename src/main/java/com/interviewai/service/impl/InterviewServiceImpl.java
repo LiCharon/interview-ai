@@ -28,6 +28,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.annotation.Resource;
 import java.math.BigDecimal;
@@ -67,6 +68,10 @@ public class InterviewServiceImpl implements InterviewService {
     @Resource
     private RedisTemplate<String, Object> redisTemplate;
 
+    /** 编程式事务：只包"数据库写"阶段（毫秒级），AI 调用在事务外，避免长占连接池 */
+    @Resource
+    private TransactionTemplate transactionTemplate;
+
     /** 幂等锁 key 前缀：idempotent:submit:{userId}:{recordId}（同一面试记录同时只允许一个 AI 操作） */
     private static final String IDEMPOTENT_KEY_PREFIX = "idempotent:submit:";
 
@@ -76,9 +81,8 @@ public class InterviewServiceImpl implements InterviewService {
     // ==================== 1. 开始面试 ====================
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public InterviewStartResponse startInterview(Long userId, InterviewStartRequest request) {
-        // Step 1: 调 AI 生成题目
+        // Step 1: 调 AI 生成题目（事务外：AI 最长 60s，不能占数据库连接；AI 失败不产生任何记录）
         JSONArray aiQuestions = aiService.generateQuestions(
                 request.getPosition(),
                 request.getCompany(),
@@ -90,59 +94,65 @@ public class InterviewServiceImpl implements InterviewService {
                 request.getResumeContent()
         );
 
-        // Step 2: 创建面试记录
-        InterviewRecord record = new InterviewRecord();
-        record.setUserId(userId);
-        record.setPosition(request.getPosition());
-        record.setCompany(request.getCompany());
-        record.setDifficulty(request.getDifficulty());
-        record.setJobType(request.getJobType());
-        record.setFocusAreas(request.getFocusAreas() != null
-                ? String.join(",", request.getFocusAreas()) : null);
-        record.setJdContent(request.getJdContent());
-        record.setResumeContent(request.getResumeContent());
-        record.setQuestionCount(aiQuestions.size());
-        record.setStatus("IN_PROGRESS");
-        record.setStartedAt(LocalDateTime.now());
+        // Step 2-3: 建记录 + 逐条插题（事务内，毫秒级，要么全成要么全没）
+        // 注：AI 调用移出事务后，若落库失败会浪费一次 AI 调用（AI 无法回滚，可接受）
+        InterviewStartResponse response = transactionTemplate.execute(status -> {
+            // Step 2: 创建面试记录
+            InterviewRecord record = new InterviewRecord();
+            record.setUserId(userId);
+            record.setPosition(request.getPosition());
+            record.setCompany(request.getCompany());
+            record.setDifficulty(request.getDifficulty());
+            record.setJobType(request.getJobType());
+            record.setFocusAreas(request.getFocusAreas() != null
+                    ? String.join(",", request.getFocusAreas()) : null);
+            record.setJdContent(request.getJdContent());
+            record.setResumeContent(request.getResumeContent());
+            record.setQuestionCount(aiQuestions.size());
+            record.setStatus("IN_PROGRESS");
+            record.setStartedAt(LocalDateTime.now());
 
-        recordMapper.insert(record);
-        log.info("面试记录创建成功: recordId={}, questionCount={}", record.getId(), aiQuestions.size());
+            recordMapper.insert(record);
 
-        // Step 3: 逐条存入面试题目
-        List<InterviewStartResponse.QuestionItem> questionItems = new ArrayList<>();
+            // Step 3: 逐条存入面试题目
+            List<InterviewStartResponse.QuestionItem> questionItems = new ArrayList<>();
 
-        for (int i = 0; i < aiQuestions.size(); i++) {
-            JSONObject aiQ = aiQuestions.getJSONObject(i);
+            for (int i = 0; i < aiQuestions.size(); i++) {
+                JSONObject aiQ = aiQuestions.getJSONObject(i);
 
-            InterviewQuestion question = new InterviewQuestion();
-            question.setRecordId(record.getId());
-            question.setQuestion(aiQ.getStr("question"));
-            question.setQuestionType(aiQ.getStr("type"));
-            // expectedPoints 存为 JSON 字符串，评分时才用，不返回给用户
-            question.setExpectedPoints(JSONUtil.toJsonStr(aiQ.getJSONArray("expectedPoints")));
-            question.setQuestionOrder(i + 1);
+                InterviewQuestion question = new InterviewQuestion();
+                question.setRecordId(record.getId());
+                question.setQuestion(aiQ.getStr("question"));
+                question.setQuestionType(aiQ.getStr("type"));
+                // expectedPoints 存为 JSON 字符串，评分时才用，不返回给用户
+                question.setExpectedPoints(JSONUtil.toJsonStr(aiQ.getJSONArray("expectedPoints")));
+                question.setQuestionOrder(i + 1);
 
-            questionMapper.insert(question);
+                questionMapper.insert(question);
 
-            // 构建返回给前端的题目项（不含 expectedPoints）
-            questionItems.add(InterviewStartResponse.QuestionItem.builder()
-                    .questionId(question.getId())
-                    .order(i + 1)
-                    .question(question.getQuestion())
-                    .type(question.getQuestionType())
-                    .build());
-        }
+                // 构建返回给前端的题目项（不含 expectedPoints）
+                questionItems.add(InterviewStartResponse.QuestionItem.builder()
+                        .questionId(question.getId())
+                        .order(i + 1)
+                        .question(question.getQuestion())
+                        .type(question.getQuestionType())
+                        .build());
+            }
 
-        return InterviewStartResponse.builder()
-                .recordId(record.getId())
-                .questions(questionItems)
-                .build();
+            return InterviewStartResponse.builder()
+                    .recordId(record.getId())
+                    .questions(questionItems)
+                    .build();
+        });
+
+        log.info("面试记录创建成功: recordId={}, questionCount={}",
+                response.getRecordId(), aiQuestions.size());
+        return response;
     }
 
     // ==================== 2. 提交回答 ====================
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public AnswerResultResponse submitAnswer(Long userId, Long recordId, Long questionId, String answer) {
         tryAcquireSubmitLock(userId, recordId);
         try {
@@ -476,7 +486,6 @@ public class InterviewServiceImpl implements InterviewService {
     // ==================== 7. 追问回答 ====================
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public FollowUpResultResponse submitFollowUp(Long userId, Long recordId,
                                                   Long questionId, String answer) {
         tryAcquireSubmitLock(userId, recordId);

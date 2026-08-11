@@ -19,6 +19,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -43,6 +45,8 @@ class InterviewServiceTest {
     private InterviewQuestionMapper questionMapper;
     @Mock
     private AiService aiService;
+    @Mock
+    private TransactionTemplate transactionTemplate;
 
     @InjectMocks
     private InterviewServiceImpl interviewService;
@@ -233,6 +237,15 @@ class InterviewServiceTest {
     @Nested
     @DisplayName("startInterview — 创建面试")
     class StartInterview {
+
+        @BeforeEach
+        void setUp() {
+            // C 批重构：落库阶段走编程式事务（TransactionTemplate），单测中让它直接执行写逻辑
+            when(transactionTemplate.execute(any())).thenAnswer(inv -> {
+                TransactionCallback<Object> callback = inv.getArgument(0);
+                return callback.doInTransaction(null);
+            });
+        }
 
         @Test
         @DisplayName("AI 出题成功→创建记录和题目：验证面试记录和题目都被正确持久化，"
