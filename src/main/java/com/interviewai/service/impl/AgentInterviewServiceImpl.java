@@ -30,6 +30,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -378,8 +379,7 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
                 for (ChatMessageVO vo : resume.getMessages()) {
                     sendSSEEvent(emitter, "message", vo);
                 }
-                sendSSEEvent(emitter, "status", Map.of(
-                        "status", resume.getStatus(), "totalScore", resume.getTotalScore()));
+                sendSSEEvent(emitter, "status", buildStatusPayload(record));
                 emitter.complete();
                 return emitter;
             }
@@ -410,8 +410,7 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
             heartbeat.start();
             try {
                 runAgentTurn(record, recordId, userMessage, vo -> sendSSEEvent(emitter, "message", vo));
-                sendSSEEvent(emitter, "status", Map.of(
-                        "status", record.getStatus(), "totalScore", record.getTotalScore()));
+                sendSSEEvent(emitter, "status", buildStatusPayload(record));
                 emitter.complete();
             } catch (Exception e) {
                 log.error("Agent 流式对话失败: recordId={}", recordId, e);
@@ -427,6 +426,21 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
             }
         });
         return emitter;
+    }
+
+    /**
+     * 构建 SSE status 事件载荷 —— null 安全（Map.of 禁止 null 值，totalScore 为 null 时直接 NPE，
+     * 曾导致每轮对话正常推完消息后必弹错误，2026-08-11 验收发现）。
+     * totalScore 为 null（面试未结束）时不携带该键：前端以 status.totalScore != null
+     * 判断是否展示"面试结束评分"，塞 0 替代 null 会误触发结束消息。
+     */
+    private static Map<String, Object> buildStatusPayload(InterviewRecord record) {
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("status", record.getStatus());
+        if (record.getTotalScore() != null) {
+            payload.put("totalScore", record.getTotalScore());
+        }
+        return payload;
     }
 
     /** 发送 SSE 事件（发送失败仅记日志，不打断主流程） */
