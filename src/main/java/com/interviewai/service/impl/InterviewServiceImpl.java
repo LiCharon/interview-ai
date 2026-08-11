@@ -206,7 +206,6 @@ public class InterviewServiceImpl implements InterviewService {
     // ==================== 2.5 流式提交回答（SSE） ====================
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public AnswerResultResponse submitAnswerStream(Long userId, Long recordId,
                                                     Long questionId, String answer,
                                                     Consumer<String> onChunk) {
@@ -261,7 +260,6 @@ public class InterviewServiceImpl implements InterviewService {
     // ==================== 3. 结束面试 ====================
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public String finishInterview(Long userId, Long recordId) {
         tryAcquireSubmitLock(userId, recordId);
         try {
@@ -334,7 +332,6 @@ public class InterviewServiceImpl implements InterviewService {
      * @param onChunk 每生成一段文字就回调一次（给 SSE 推送用）
      * @return 完成后的平均分字符串（给 SSE done 事件用）
      */
-    @Transactional(rollbackFor = Exception.class)
     public String finishInterviewStream(Long userId, Long recordId,
                                         Consumer<String> onChunk) {
         tryAcquireSubmitLock(userId, recordId);
@@ -535,7 +532,6 @@ public class InterviewServiceImpl implements InterviewService {
     // ==================== 7.5 流式提交追问（SSE） ====================
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public FollowUpResultResponse submitFollowUpStream(Long userId, Long recordId,
                                                         Long questionId, String answer,
                                                         Consumer<String> onChunk) {

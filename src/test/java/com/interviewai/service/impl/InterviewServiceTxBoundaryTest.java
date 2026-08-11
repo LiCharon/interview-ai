@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.lang.reflect.Method;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -42,6 +43,34 @@ class InterviewServiceTxBoundaryTest {
     void submitFollowUpAiCallOutsideTx() throws NoSuchMethodException {
         assertNoTransactional(InterviewServiceImpl.class.getDeclaredMethod(
                 "submitFollowUp", Long.class, Long.class, Long.class, String.class));
+    }
+
+    @Test
+    @DisplayName("C2: submitAnswerStream 无事务（流式 AI 评分在事务外）")
+    void submitAnswerStreamAiCallOutsideTx() throws NoSuchMethodException {
+        assertNoTransactional(InterviewServiceImpl.class.getDeclaredMethod(
+                "submitAnswerStream", Long.class, Long.class, Long.class, String.class, Consumer.class));
+    }
+
+    @Test
+    @DisplayName("C2: finishInterview 无事务（AI 生成报告在事务外）")
+    void finishInterviewAiCallOutsideTx() throws NoSuchMethodException {
+        assertNoTransactional(InterviewServiceImpl.class.getDeclaredMethod(
+                "finishInterview", Long.class, Long.class));
+    }
+
+    @Test
+    @DisplayName("C2: finishInterviewStream 无事务（流式生成报告在事务外）")
+    void finishInterviewStreamAiCallOutsideTx() throws NoSuchMethodException {
+        assertNoTransactional(InterviewServiceImpl.class.getDeclaredMethod(
+                "finishInterviewStream", Long.class, Long.class, Consumer.class));
+    }
+
+    @Test
+    @DisplayName("C2: submitFollowUpStream 无事务（流式追问评分在事务外）")
+    void submitFollowUpStreamAiCallOutsideTx() throws NoSuchMethodException {
+        assertNoTransactional(InterviewServiceImpl.class.getDeclaredMethod(
+                "submitFollowUpStream", Long.class, Long.class, Long.class, String.class, Consumer.class));
     }
 
     private void assertNoTransactional(Method method) {
