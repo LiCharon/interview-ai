@@ -6,8 +6,10 @@ import com.interviewai.mapper.KnowledgeEntryMapper;
 import com.interviewai.service.AiService;
 import com.interviewai.service.EmbeddingService;
 import com.interviewai.service.HybridSearchService;
+import com.interviewai.service.SemanticCacheService;
 import com.interviewai.utils.Bm25Index;
 import com.interviewai.utils.EmbeddingClient;
+import com.interviewai.vo.KnowledgeVO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -16,6 +18,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -40,6 +43,8 @@ class KnowledgeServiceImplSyncEmbedTest {
     private Bm25Index bm25Index;
     @Mock
     private HybridSearchService hybridSearchService;
+    @Mock
+    private SemanticCacheService semanticCacheService;
     @Mock
     private EmbeddingClient embeddingClient;
 
@@ -100,5 +105,26 @@ class KnowledgeServiceImplSyncEmbedTest {
         assertEquals("RuntimeException", debug.get("errorType"));
         assertNull(debug.get("error"), "不得暴露异常 message");
         verify(knowledgeEntryMapper, never()).updateById(any());
+    }
+
+    @Test
+    @DisplayName("语义缓存 lookup 抛异常 → fail-open 按未命中处理，问答主链路照常")
+    void lookupExceptionShouldFailOpen() {
+        // Redis 挂 / embedding API 超时 → 缓存异常不能拖死问答主链路（与限流/幂等同策略）
+        when(semanticCacheService.lookup(any(), any())).thenThrow(new RuntimeException("Redis 连接失败"));
+        KnowledgeVO vo = new KnowledgeVO();
+        vo.setTitle("Redis 缓存穿透");
+        vo.setContent("布隆过滤器");
+        when(hybridSearchService.hybridSearchWithRewrite("q", 100L, 5)).thenReturn(List.of(vo));
+        when(knowledgeEntryMapper.selectCount(any())).thenReturn(1L);
+        when(aiService.ragSearchSummary(any(), any())).thenReturn("完整回答");
+
+        Map<String, Object> result = (Map<String, Object>) service.ragSearchWithSummary("q", 100L, 5);
+
+        // 未当命中处理（无 cacheHit），返回全链路 AI 回答
+        assertNull(result.get("cacheHit"));
+        assertEquals("完整回答", result.get("aiAnswer"));
+        // 回答成功仍正常写缓存
+        verify(semanticCacheService).save(any(), any(), any(), any());
     }
 }

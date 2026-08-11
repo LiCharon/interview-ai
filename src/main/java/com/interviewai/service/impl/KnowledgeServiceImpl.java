@@ -220,7 +220,13 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         // 开放问答问法多变，精确 key 命中率低 → query 向量与缓存历史 query 比余弦，
         // ≥ 阈值(0.90) 直接复用完整回答：跳过 LLM 改写 + 多路召回 + Reranker + AI 总结。
         // 阈值宁严勿松：漏命中走全链路可接受，错命中返回过时回答不可接受。
-        SemanticCacheService.SemanticCacheEntry cached = semanticCacheService.lookup(keyword, userId);
+        // fail-open：Redis/embedding 异常按未命中处理——缓存是辅助功能，不能拖死主链路（与限流/幂等同策略）
+        SemanticCacheService.SemanticCacheEntry cached = null;
+        try {
+            cached = semanticCacheService.lookup(keyword, userId);
+        } catch (Exception e) {
+            log.warn("语义缓存查询异常，按未命中处理: userId={}, query={}", userId, keyword, e);
+        }
         if (cached != null) {
             Map<String, Object> hit = new HashMap<>();
             hit.put("results", cached.getSources());
