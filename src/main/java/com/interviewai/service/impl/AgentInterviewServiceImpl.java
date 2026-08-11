@@ -22,6 +22,7 @@ import com.interviewai.utils.PromptTemplate;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import javax.annotation.Resource;
@@ -74,12 +75,15 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
     @Resource
     private AiService aiService;
 
+    /** 编程式事务：只包"数据库写"阶段（毫秒级），AI 调用在事务外，避免长占连接池 */
+    @Resource
+    private TransactionTemplate transactionTemplate;
+
     // ==================== 公开方法 ====================
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public AgentChatResponse startAgentInterview(Long userId, InterviewStartRequest request) {
-        // 1. 创建面试记录
+        // 1. 内存构建面试记录（先不落库：AI 失败不产生任何残留记录）
         InterviewRecord record = new InterviewRecord();
         record.setUserId(userId);
         record.setPosition(request.getPosition());
@@ -95,34 +99,39 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         record.setStatus("IN_PROGRESS");
         record.setAgentState(AgentState.AWAITING_DECISION.name());
         record.setStartedAt(LocalDateTime.now());
-        recordMapper.insert(record);
-        log.info("Subagent 面试创建: recordId={}, state={}", record.getId(), record.getAgentState());
 
-        // 2. Interviewer 出第一题（面试刚开始，无需 Orchestrator 决策，直接出题）
+        // 2. Interviewer 出第一题（事务外：AI 最长 60s，不占数据库连接）
+        // 面试刚开始，无需 Orchestrator 决策，直接出题；
         // 状态机白名单：AWAITING_DECISION 不允许回 EVALUATING，出题期间保持 AWAITING_DECISION，出完再转等待
         List<Map<String, Object>> chatHistory = new ArrayList<>();
         JSONObject questionResult = runInterviewer(record, "SAME", "", null, null, null, null, 0);
-        InterviewQuestion q = saveQuestion(record.getId(), questionResult,
-                record.getQuestionCount() + 1);
-        transitionState(record, AgentState.AWAITING_DECISION, AgentState.AWAITING_ANSWER);
 
-        // 3. 构建对话历史 + 响应
-        record.setQuestionCount(record.getQuestionCount() + 1);
-        recordMapper.updateById(record);
+        // 3. 事务内落库：建记录 + 存题 + 状态推进 + 对话历史（毫秒级，要么全成要么全没）
+        return transactionTemplate.execute(status -> {
+            recordMapper.insert(record);
+            log.info("Subagent 面试创建: recordId={}, state={}", record.getId(), record.getAgentState());
 
-        String assistantContent = buildQuestionDisplay(q);
-        saveChatMessage(chatHistory, "assistant", assistantContent);
-        record.setConversationHistory(JSONUtil.toJsonStr(chatHistory));
-        recordMapper.updateById(record);
+            InterviewQuestion q = saveQuestion(record.getId(), questionResult,
+                    record.getQuestionCount() + 1);
+            transitionState(record, AgentState.AWAITING_DECISION, AgentState.AWAITING_ANSWER);
 
-        List<ChatMessageVO> messages = new ArrayList<>();
-        messages.add(buildQuestionVO(q));
+            // 4. 构建对话历史 + 响应
+            record.setQuestionCount(record.getQuestionCount() + 1);
+            recordMapper.updateById(record);
 
-        return new AgentChatResponse(record.getId(), messages, record.getStatus(), null);
+            String assistantContent = buildQuestionDisplay(q);
+            saveChatMessage(chatHistory, "assistant", assistantContent);
+            record.setConversationHistory(JSONUtil.toJsonStr(chatHistory));
+            recordMapper.updateById(record);
+
+            List<ChatMessageVO> messages = new ArrayList<>();
+            messages.add(buildQuestionVO(q));
+
+            return new AgentChatResponse(record.getId(), messages, record.getStatus(), null);
+        });
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public AgentChatResponse agentChat(Long userId, Long recordId, String userMessage) {
         // 1. 校验
         InterviewRecord record = validateAgentChat(userId, recordId, userMessage);
@@ -134,19 +143,26 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         }
 
         // 2-10. 执行一轮 Agent 对话（评分→决策→出题/追问/结束），消息收集到 List
-        List<ChatMessageVO> messages = new ArrayList<>();
-        runAgentTurn(record, recordId, userMessage, messages::add);
+        try {
+            List<ChatMessageVO> messages = new ArrayList<>();
+            runAgentTurn(record, recordId, userMessage, messages::add);
 
-        return new AgentChatResponse(recordId, messages, record.getStatus(),
-                record.getTotalScore());
+            return new AgentChatResponse(recordId, messages, record.getStatus(),
+                    record.getTotalScore());
+        } catch (Exception e) {
+            // 同步版已去整体事务（C 批），中途失败会留下已落库的中间状态 → 自动恢复为可回答
+            // 与 SSE 版一致；CAS 条件更新，已结束/已回退的状态不会被误改
+            recoverZombieState(recordId);
+            throw e;
+        }
     }
 
     /**
      * 执行一轮 Agent 对话：评分 → Orchestrator 决策 → 出题/追问/结束。
      * 每产生一条展示消息立即通过 sink 推送（同步版收集到 List，SSE 版逐个发送）。
      * <p>
-     * 注意：SSE 异步线程无法使用代理事务，故每一步 DB 操作即时落库（updateById 立即持久化），
-     * 中途失败不产生脏状态；同步版由调用方 @Transactional 保证整体原子性。
+     * 注意：每一步 DB 操作即时落库（updateById 立即持久化，事务不跨 AI 调用），
+     * 中途失败由调用方 recoverZombieState 恢复为可回答状态（C 批后同步版与 SSE 版一致）。
      */
     private void runAgentTurn(InterviewRecord record, Long recordId, String userMessage,
                               Consumer<ChatMessageVO> messageSink) {
