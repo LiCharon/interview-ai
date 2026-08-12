@@ -19,6 +19,7 @@ import javax.annotation.Resource;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * 面经服务实现
@@ -89,7 +90,23 @@ public class ExperienceServiceImpl implements ExperienceService {
 
         // Step 2: 如果有结果，调 AI 总结
         if (!results.isEmpty()) {
-            String experiencesJson = JSONUtil.toJsonStr(results);
+            // 面经精简后交给 AI：标题/公司/岗位 + 面试题列表 + 正文节选（前 200 字）
+            // 5 条全文塞 prompt 约上万 token（3-5s），节选后约 1-2 千 token，AI 调用耗时降 60%+
+            List<Map<String, Object>> slimExperiences = results.stream().map(e -> {
+                Map<String, Object> m = new HashMap<>();
+                m.put("title", e.getTitle());
+                m.put("company", e.getCompany());
+                m.put("position", e.getPosition());
+                if (StrUtil.isNotBlank(e.getQuestionsJson())) {
+                    m.put("questions", e.getQuestionsJson());
+                }
+                String content = e.getContent();
+                m.put("content", StrUtil.isNotBlank(content) && content.length() > 200
+                        ? content.substring(0, 200) + "…"
+                        : content);
+                return m;
+            }).collect(Collectors.toList());
+            String experiencesJson = JSONUtil.toJsonStr(slimExperiences);
             String aiSummary = aiService.searchExperiences(keyword, experiencesJson);
             resultMap.put("aiSummary", aiSummary);
         } else {

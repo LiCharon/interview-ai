@@ -175,12 +175,13 @@ public class PromptTemplate {
     public static String buildExperienceSearchUserPrompt(String keyword, String experiencesJson) {
         StringBuilder sb = new StringBuilder();
         sb.append("用户搜索了关键词：「").append(keyword).append("」\n\n");
-        sb.append("以下是搜索到的相关面经（JSON格式）：\n");
+        sb.append("以下是搜索到的相关面经（JSON格式，正文为节选）：\n");
         sb.append(experiencesJson).append("\n\n");
         sb.append("请基于以上面经，总结以下内容：\n");
         sb.append("1. 该公司/岗位的高频面试题 Top 5\n");
         sb.append("2. 面试流程特点\n");
         sb.append("3. 建议重点准备的领域\n\n");
+        sb.append("注意：面经正文可能为节选（前 200 字），信息不足时请结合标题、岗位与面试题列表总结，并如实说明。\n\n");
         sb.append("请用简洁的Markdown格式输出，如果相关面经较少，请如实说明。");
         return sb.toString();
     }
