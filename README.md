@@ -35,11 +35,13 @@
 |------|------|
 | 后端 | Spring Boot 2.7 + MyBatis-Plus 3.5 + Maven |
 | 数据库 | MySQL 8.0 + Redis 7 |
-| 认证/限流 | JWT 无状态认证 + 自定义 @RateLimit 注解 + Redis 滑动窗口 |
-| AI 平台 | DeepSeek API（chat / chatStream 两种模式，未采用 Function Calling） |
+| 认证/限流 | JWT 无状态认证 + 自定义 @RateLimit 注解 + Redis 窗口计数（fail-open） |
+| AI 平台 | DeepSeek API（chat / chatStream；chatWithTools 保留封装，Agent 面试不采用，理由见设计亮点） |
 | Embedding | BAAI/bge-m3（1024 维，硅基流动） |
 | Reranker | BAAI/bge-reranker-v2-m3（cross-encoder 精排，sigmoid k=3 归一化） |
 | BM25 | 自研（2-gram 中文分词 + ConcurrentHashMap 倒排索引） |
+| 缓存 | Spring Cache（@Cacheable 精确缓存）+ Redis Hash 语义缓存（余弦 ≥0.90）+ SETNX 幂等锁 |
+| 容错 | Resilience4j 熔断（deepseekApi / siliconflowApi 双实例）+ Actuator + HikariCP 连接池调参 |
 | 评估 | RAGAS 四维指标（ContextPrecision / ContextRecall / Faithfulness / AnswerRelevancy） |
 | OCR/PDF | Tesseract OCR（chi_sim+eng）+ Apache PDFBox |
 | 接口文档 | Knife4j 4.1（Swagger 增强） |
@@ -72,13 +74,18 @@ interview-ai/
 │   │   ├── ExperienceController            # 面经库
 │   │   ├── DashboardController             # 仪表盘统计
 │   │   ├── FileController                  # 文件上传
-│   │   └── UsageController                 # Token 用量统计
+│   │   ├── UsageController                 # Token 用量统计
+│   │   └── KnowledgeDebugController        # 调试：手动触发向量同步
 │   ├── service/
 │   │   ├── AiService                       # AI 出题/评分/报告/分块/标签/摘要
-│   │   ├── AgentInterviewService           # Subagent 面试引擎
+│   │   ├── InterviewService                # Pipeline 面试 + 答题幂等锁
+│   │   ├── AgentInterviewService           # Subagent 面试引擎（显式状态机）
+│   │   ├── KnowledgeService                # 知识库 CRUD + @Cacheable 精确缓存
 │   │   ├── HybridSearchService             # BM25 + 向量 + Reranker 混合检索
+│   │   ├── SemanticCacheService            # Redis 语义缓存（余弦 ≥0.90 命中复用）
 │   │   ├── EmbeddingService                # Embedding 生成与父子分块
-│   │   └── PdfService                      # PDF 解析（PDFBox + OCR）
+│   │   ├── PdfService                      # PDF 解析（PDFBox + OCR）
+│   │   └── UserService / DashboardService / ExperienceService
 │   ├── utils/
 │   │   ├── DeepSeekClient                  # DeepSeek HTTP 封装（chat/stream/chatWithTools）
 │   │   ├── EmbeddingClient                 # 硅基流动 Embedding API
@@ -204,6 +211,9 @@ npm run dev
 | `POST /api/file/resume/upload` | 简历上传（PDFBox + OCR） |
 | `GET /api/experience/list` | 面经库（MySQL LIKE 模糊搜索 + AI 总结） |
 | `GET /api/experience/search?keyword=` | 面经 AI 搜索 |
+| `GET /api/admin/usage/summary?days=7` | Token 用量汇总（成本监控） |
+| `GET /api/admin/usage/detail?page=&size=&purpose=` | Token 用量明细（按用途筛选） |
+| `POST /api/knowledge/{id}/sync-embed` | 【调试】手动触发单条笔记向量同步 |
 
 ## 设计亮点
 
@@ -228,6 +238,17 @@ LLM 按主题边界切父块（PARENT），存完整段落上下文；每个父�
 ### SSE 流式评分
 
 评分、追问评分、报告生成三路 SseEmitter 流式推送，前端 EventSource 逐字渲染 Markdown。保留非流式 Fallback。
+
+### Redis 四层缓存治理
+
+针对 AI 调用成本与稳定性，Redis 承担四层职责：
+
+1. **限流**：`@RateLimit` + 拦截器，SETNX 原子创建窗口 key（TTL 防永久残留），按 userId / IP 隔离计数；Redis 故障时 fail-open 放行不误杀
+2. **精确缓存**：`spring-boot-starter-cache` + `@Cacheable`，混合检索结果缓存 15 分钟（命中省 Embedding + Reranker 2 次 API 调用）、面经热数据 5 分钟，key 含 userId 防跨用户泄漏
+3. **语义缓存**：Redis Hash 存历史 query 向量，新 query 余弦相似度 ≥0.90 直接复用完整回答，TTL 7 天；真机实测同义问法全链路 **8.0s → 0.1s**，省去 LLM 改写 + 多路召回 + Reranker + AI 总结共 4 次 AI 调用
+4. **幂等锁**：答题提交 SETNX 原子抢占，防网络重试重复计费
+
+失效策略：笔记增删改触发 `clearUserCache` 全清（主失效），TTL 7 天兜底防缓存无限膨胀。
 
 ### 工程化实践
 
