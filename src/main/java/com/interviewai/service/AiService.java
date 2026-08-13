@@ -315,6 +315,7 @@ public class AiService {
 
     // ==================== Query Rewrite ====================
 
+
     /**
      * LLM 改写用户搜索问题为多个搜索查询，用于多角度召回。
      * <p>
@@ -343,6 +344,28 @@ public class AiService {
         } catch (Exception e) {
             log.warn("Query Rewrite 失败, 回退为原始查询: {}", e.getMessage());
             return Collections.singletonList(keyword);
+        }
+    }
+
+    // ==================== HyDE 假想答案 ====================
+
+    /**
+     * HyDE (Hypothetical Document Embeddings)：让 LLM 先写一段假想答案，
+     * 用"答案语体"检索（与笔记正文语体接近），解决 query 与文档关键词零重叠时向量距离过远的问题。
+     *
+     * @param keyword 用户原始问题
+     * @return 假想答案文本；生成失败返回 null（调用方按无 HyDE 降级）
+     */
+    public String generateHypotheticalAnswer(String keyword) {
+        try {
+            String systemPrompt = PromptTemplate.buildHydeSystemPrompt();
+            String userPrompt = PromptTemplate.buildHydeUserPrompt(keyword);
+            String answer = deepSeekClient.chat(systemPrompt, userPrompt, 0.3);
+            log.info("HyDE 假想答案生成: {} → {} 字", keyword, answer == null ? 0 : answer.length());
+            return answer;
+        } catch (Exception e) {
+            log.warn("HyDE 假想答案生成失败, 按无 HyDE 降级: {}", e.getMessage());
+            return null;
         }
     }
 

@@ -285,6 +285,26 @@ public class HybridSearchServiceImpl implements HybridSearchService {
 
     @Override
     public List<KnowledgeVO> hybridSearchWithRewrite(String keyword, Long userId, int topK) {
+        return multiQuerySearch(keyword, userId, topK, Collections.emptyList());
+    }
+
+    @Override
+    public List<KnowledgeVO> hybridSearchWithHyde(String keyword, Long userId, int topK) {
+        // HyDE：假想答案作为一条额外的"答案语体"查询加入召回（失败降级为纯改写版）
+        String hyde = aiService.generateHypotheticalAnswer(keyword);
+        List<String> extraQueries = (hyde == null || hyde.trim().isEmpty())
+                ? Collections.emptyList()
+                : Collections.singletonList(hyde);
+        return multiQuerySearch(keyword, userId, topK, extraQueries);
+    }
+
+    /**
+     * 多查询混合检索核心：改写 queries + 额外查询（HyDE 假想答案）→ 多路召回 → RRF 合并 → 单次 Reranker
+     *
+     * @param extraQueries 追加到改写结果之后的查询（如 HyDE 假想答案），可为空列表
+     */
+    private List<KnowledgeVO> multiQuerySearch(String keyword, Long userId, int topK,
+                                               List<String> extraQueries) {
         // Step 1: 加载用户笔记（一次）
         List<KnowledgeEntry> allEntries = knowledgeEntryMapper.selectList(
                 new LambdaQueryWrapper<KnowledgeEntry>()
@@ -299,8 +319,15 @@ public class HybridSearchServiceImpl implements HybridSearchService {
                         .isNotNull(KnowledgeChunk::getEmbedding)
                         .ne(KnowledgeChunk::getEmbedding, ""));
 
-        // Step 2: LLM 改写查询
-        List<String> queries = aiService.rewriteQuery(keyword);
+        // Step 2: LLM 改写查询 + 追加额外查询（HyDE 假想答案）
+        List<String> queries = new ArrayList<>(aiService.rewriteQuery(keyword));
+        if (extraQueries != null) {
+            for (String eq : extraQueries) {
+                if (eq != null && !eq.trim().isEmpty() && !queries.contains(eq)) {
+                    queries.add(eq);
+                }
+            }
+        }
         int recallEach = topK * 2;
         log.info("多查询检索: {} queries, recallEach={}", queries.size(), recallEach);
 

@@ -83,4 +83,18 @@ public interface HybridSearchService {
      * @return 精排后的笔记列表
      */
     List<KnowledgeVO> hybridSearchWithRewrite(String keyword, Long userId, int topK);
+
+    /**
+     * HyDE 混合检索：假想答案 + 查询改写 → 多路召回 → RRF 合并 → 单次 Reranker
+     * <p>
+     * 在改写版基础上，额外让 LLM 生成一段"假想答案"（与笔记正文同语体），
+     * 将假想答案也作为一条查询参与召回——解决 query 与文档关键词零重叠时向量距离过远的问题。
+     * 假想答案生成失败时按改写版降级。
+     *
+     * @param keyword 用户原始搜索词
+     * @param userId  用户ID
+     * @param topK    返回条数
+     * @return 精排后的笔记列表
+     */
+    List<KnowledgeVO> hybridSearchWithHyde(String keyword, Long userId, int topK);
 }

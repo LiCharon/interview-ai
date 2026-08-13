@@ -270,6 +270,23 @@ public class PromptTemplate {
         return "请将以下搜索问题改写为2-3个不同角度的搜索查询：\n\n" + keyword;
     }
 
+    // ==================== HyDE 假想答案 Prompt ====================
+
+    /** HyDE — 系统提示词：生成与笔记同语体的假想答案，用于拉近 query 与文档的向量距离 */
+    public static String buildHydeSystemPrompt() {
+        return "你是一个技术知识助手。用户提出了一个问题，请基于你的知识写出一段可能出现在" +
+                "技术学习笔记中的参考答案（100-200字），使用规范的技术术语和书面表达。\n" +
+                "要求：\n" +
+                "1. 风格与正式的技术笔记一致，不用口语\n" +
+                "2. 即使不完全确定，也给出最可能的答案形态\n" +
+                "3. 直接输出答案正文，不要前缀和解释";
+    }
+
+    /** HyDE — 用户提示词 */
+    public static String buildHydeUserPrompt(String keyword) {
+        return "请写出以下问题的一段参考答案（用于检索相关笔记）：\n\n" + keyword;
+    }
+
     // ==================== 语义 Chunk 切分 Prompt ====================
 
     /** 语义切分 — 系统提示词 */

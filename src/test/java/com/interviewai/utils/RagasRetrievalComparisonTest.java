@@ -169,7 +169,7 @@ class RagasRetrievalComparisonTest {
     }
 
     @Test
-    @DisplayName("改写版对比：Hybrid vs Hybrid+Rewrite @ K=5（生产路径）")
+    @DisplayName("改写版对比：Hybrid vs Hybrid+Rewrite vs Hybrid+Rewrite+HyDE @ K=5（生产路径）")
     void compareRewriteAtK5() {
         final int K = 5;
 
@@ -182,10 +182,11 @@ class RagasRetrievalComparisonTest {
         StringBuilder sb = new StringBuilder();
         sb.append("\n");
         sb.append("================================================================================\n");
-        sb.append("  Rewrite Comparison @ K=5: Hybrid vs Hybrid+Rewrite (生产路径)\n");
+        sb.append("  Rewrite/HyDE Comparison @ K=5: Hybrid vs Hybrid+Rewrite vs Hybrid+Rewrite+HyDE\n");
         sb.append("================================================================================\n");
 
-        double totalHybCr = 0, totalRwCr = 0, totalHybCp = 0, totalRwCp = 0;
+        double totalHybCr = 0, totalRwCr = 0, totalHydeCr = 0;
+        double totalHybCp = 0, totalRwCp = 0, totalHydeCp = 0;
         int totalN = 0;
 
         for (String group : groups) {
@@ -194,7 +195,7 @@ class RagasRetrievalComparisonTest {
                             .eq(SearchEval::getUserId, userId)
                             .eq(SearchEval::getEvalGroup, group));
 
-            double hybCr = 0, rwCr = 0, hybCp = 0, rwCp = 0;
+            double hybCr = 0, rwCr = 0, hydeCr = 0, hybCp = 0, rwCp = 0, hydeCp = 0;
             int n = 0;
             for (SearchEval eval : evalList) {
                 Set<Long> relevant = parseRelevantIds(eval.getRelevantIds());
@@ -204,29 +205,33 @@ class RagasRetrievalComparisonTest {
                         .stream().map(KnowledgeVO::getId).collect(Collectors.toList());
                 List<Long> rwIds = hybridSearchService.hybridSearchWithRewrite(eval.getQuery(), userId, K)
                         .stream().map(KnowledgeVO::getId).collect(Collectors.toList());
+                List<Long> hydeIds = hybridSearchService.hybridSearchWithHyde(eval.getQuery(), userId, K)
+                        .stream().map(KnowledgeVO::getId).collect(Collectors.toList());
 
                 hybCr += contextRecall(relevant, hybIds, K);
                 rwCr += contextRecall(relevant, rwIds, K);
+                hydeCr += contextRecall(relevant, hydeIds, K);
                 hybCp += contextPrecision(relevant, hybIds, K);
                 rwCp += contextPrecision(relevant, rwIds, K);
+                hydeCp += contextPrecision(relevant, hydeIds, K);
                 n++;
             }
             if (n == 0) continue;
 
-            totalHybCr += hybCr; totalRwCr += rwCr;
-            totalHybCp += hybCp; totalRwCp += rwCp;
+            totalHybCr += hybCr; totalRwCr += rwCr; totalHydeCr += hydeCr;
+            totalHybCp += hybCp; totalRwCp += rwCp; totalHydeCp += hydeCp;
             totalN += n;
 
-            sb.append(String.format("  %-20s | %8.4f %8.4f | %8.4f %8.4f  [%dQ]\n",
+            sb.append(String.format("  %-20s | %8.4f %8.4f %8.4f | %8.4f %8.4f %8.4f  [%dQ]\n",
                     group,
-                    hybCp / n, rwCp / n,
-                    hybCr / n, rwCr / n, n));
+                    hybCp / n, rwCp / n, hydeCp / n,
+                    hybCr / n, rwCr / n, hydeCr / n, n));
         }
 
-        sb.append(String.format("  %-20s | %8.4f %8.4f | %8.4f %8.4f  [%dQ]\n",
-                "TOTAL", totalHybCp / totalN, totalRwCp / totalN,
-                totalHybCr / totalN, totalRwCr / totalN, totalN));
-        sb.append("  Columns: Hybrid CP | Hybrid+RW CP | Hybrid CR | Hybrid+RW CR\n");
+        sb.append(String.format("  %-20s | %8.4f %8.4f %8.4f | %8.4f %8.4f %8.4f  [%dQ]\n",
+                "TOTAL", totalHybCp / totalN, totalRwCp / totalN, totalHydeCp / totalN,
+                totalHybCr / totalN, totalRwCr / totalN, totalHydeCr / totalN, totalN));
+        sb.append("  Columns: Hybrid CP | +RW CP | +RW+HyDE CP | Hybrid CR | +RW CR | +RW+HyDE CR\n");
         sb.append("================================================================================\n");
         System.out.println(sb.toString());
     }
