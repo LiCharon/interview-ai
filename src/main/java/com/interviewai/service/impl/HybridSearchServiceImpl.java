@@ -727,22 +727,12 @@ public class HybridSearchServiceImpl implements HybridSearchService {
                     allChunks, topK);
             List<String> vecContexts = idsToContents(vecIds, entryMap, entryParentContents);
 
-            // 混合召回 — RRF 合并
-            Map<Long, Double> hybRrf = new LinkedHashMap<>();
-            for (int i = 0; i < bm25Ids.size(); i++) {
-                hybRrf.merge(bm25Ids.get(i), 1.0 / (60 + i + 1), Double::sum);
-            }
-            for (int i = 0; i < vecIds.size(); i++) {
-                hybRrf.merge(vecIds.get(i), 1.0 / (60 + i + 1), Double::sum);
-            }
-            List<Long> hybIds = hybRrf.entrySet().stream()
-                    .sorted(Map.Entry.<Long, Double>comparingByValue().reversed())
-                    .limit(topK)
-                    .map(Map.Entry::getKey)
-                    .collect(Collectors.toList());
-
-            // AI 回答
+            // 混合召回 — 完整 hybridSearch（含 RRF 融合 + Reranker 精排 + 门控）
+            // 检索指标（CP/CR）与生成指标（Faithfulness）统一用这一套结果，口径一致
             List<KnowledgeVO> hybResults = hybridSearch(eval.getQuery(), userId, topK);
+            List<Long> hybIds = hybResults.stream()
+                    .map(KnowledgeVO::getId)
+                    .collect(Collectors.toList());
             List<String> hybAnswerContexts = hybResults.stream()
                     .map(v -> v.getContent() != null ? v.getContent() : "")
                     .collect(Collectors.toList());
