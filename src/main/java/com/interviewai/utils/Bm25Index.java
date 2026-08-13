@@ -36,6 +36,9 @@ public class Bm25Index {
     /** 文档存储: entryId → content */
     private final Map<Long, String> documents = new HashMap<>();
 
+    /** 文档词数缓存: entryId → token 数（避免每次搜索重新分词算长度） */
+    private final Map<Long, Integer> docLengths = new HashMap<>();
+
     /** 倒排索引: term → (entryId → termFrequency) */
     private final Map<String, Map<Long, Integer>> invertedIndex = new ConcurrentHashMap<>();
 
@@ -155,9 +158,8 @@ public class Bm25Index {
             for (Map.Entry<Long, Integer> posting : postings.entrySet()) {
                 Long docId = posting.getKey();
                 int tf = posting.getValue();
-                String docContent = documents.get(docId);
-                if (docContent == null) continue;
-                int docLen = tokenize(docContent).size();
+                Integer docLen = docLengths.get(docId);
+                if (docLen == null || docLen == 0 || avgDocLength == 0) continue;
 
                 double normedTf = tf * (K1 + 1) / (tf + K1 * (1 - B + B * docLen / avgDocLength));
                 double score = idf * normedTf;
@@ -185,7 +187,9 @@ public class Bm25Index {
     /** 在锁内执行：将一篇文档加入倒排索引 */
     private void indexDocumentLocked(Long entryId, String content) {
         List<String> tokens = tokenize(content);
+        int oldCount = totalDocs;
         documents.put(entryId, content);
+        docLengths.put(entryId, tokens.size());
         totalDocs = documents.size();
 
         Map<String, Integer> termFreqs = new HashMap<>();
@@ -200,12 +204,8 @@ public class Bm25Index {
             docFrequency.merge(term, 1, Integer::sum);
         }
 
-        // 更新平均文档长度
-        double totalLen = 0;
-        for (String doc : documents.values()) {
-            totalLen += tokenize(doc).size();
-        }
-        avgDocLength = totalDocs > 0 ? totalLen / totalDocs : 0;
+        // 增量维护平均文档长度：新平均 = (旧平均×旧数 + 新文档词数) / 新数
+        avgDocLength = (avgDocLength * oldCount + tokens.size()) / totalDocs;
     }
 
     /** 在锁内执行：从倒排索引中移除一篇文档 */
@@ -237,7 +237,14 @@ public class Bm25Index {
         }
 
         documents.remove(entryId);
+        int oldCount = totalDocs;
+        docLengths.remove(entryId);
         totalDocs = documents.size();
+
+        // 增量维护平均文档长度：新平均 = (旧平均×旧数 - 删掉文档词数) / 新数
+        avgDocLength = totalDocs > 0
+                ? (avgDocLength * oldCount - tokens.size()) / totalDocs
+                : 0;
     }
 
     // ==================== 2-gram 分词 ====================
