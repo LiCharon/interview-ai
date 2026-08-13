@@ -177,6 +177,8 @@ public class HybridSearchServiceImpl implements HybridSearchService {
         }
 
         // Step 5: Reranker 精排（向量召回的 entry 优先用父块完整段落，而非整篇全文）
+        Map<Long, KnowledgeEntry> entryMap = allEntries.stream()
+                .collect(Collectors.toMap(KnowledgeEntry::getId, e -> e, (a, b) -> a));
         Map<Long, String> candidateDocs = new LinkedHashMap<>();
         for (Long id : mergedIds) {
             // 向量召回的 entry：用父块内容（完整段落上下文）— 清洗后送 Reranker
@@ -186,12 +188,10 @@ public class HybridSearchServiceImpl implements HybridSearchService {
                 continue;
             }
             // BM25 召回或无父块的 entry：用整篇内容 — 清洗后送 Reranker
-            for (KnowledgeEntry entry : allEntries) {
-                if (entry.getId().equals(id)) {
-                    String raw = entry.getContent() != null ? entry.getContent() : "";
-                    candidateDocs.put(id, ContentCleaner.forReranker(raw));
-                    break;
-                }
+            KnowledgeEntry entry = entryMap.get(id);
+            if (entry != null) {
+                String raw = entry.getContent() != null ? entry.getContent() : "";
+                candidateDocs.put(id, ContentCleaner.forReranker(raw));
             }
         }
 
@@ -219,9 +219,6 @@ public class HybridSearchServiceImpl implements HybridSearchService {
                         .collect(Collectors.toList());
 
         // Step 7: 构建返回结果
-        Map<Long, KnowledgeEntry> entryMap = allEntries.stream()
-                .collect(Collectors.toMap(KnowledgeEntry::getId, e -> e, (a, b) -> a));
-
         List<KnowledgeVO> results = new ArrayList<>();
         for (RerankerClient.ScoredDoc doc : filtered) {
             KnowledgeEntry entry = entryMap.get(doc.entryId);
@@ -347,6 +344,8 @@ public class HybridSearchServiceImpl implements HybridSearchService {
         if (mergedIds.isEmpty()) return Collections.emptyList();
 
         // Step 5: 单次 Reranker 精排
+        Map<Long, KnowledgeEntry> entryMap = allEntries.stream()
+                .collect(Collectors.toMap(KnowledgeEntry::getId, e -> e, (a, b) -> a));
         Map<Long, String> candidateDocs = new LinkedHashMap<>();
         for (Long id : mergedIds) {
             Long parentId = globalBestParentId.get(id);
@@ -355,12 +354,10 @@ public class HybridSearchServiceImpl implements HybridSearchService {
                         globalParentContentMap.get(parentId)));
                 continue;
             }
-            for (KnowledgeEntry entry : allEntries) {
-                if (entry.getId().equals(id)) {
-                    String raw = entry.getContent() != null ? entry.getContent() : "";
-                    candidateDocs.put(id, ContentCleaner.forReranker(raw));
-                    break;
-                }
+            KnowledgeEntry entry = entryMap.get(id);
+            if (entry != null) {
+                String raw = entry.getContent() != null ? entry.getContent() : "";
+                candidateDocs.put(id, ContentCleaner.forReranker(raw));
             }
         }
 
@@ -376,9 +373,6 @@ public class HybridSearchServiceImpl implements HybridSearchService {
                         .collect(Collectors.toList());
 
         // Step 7: 构建结果
-        Map<Long, KnowledgeEntry> entryMap = allEntries.stream()
-                .collect(Collectors.toMap(KnowledgeEntry::getId, e -> e, (a, b) -> a));
-
         List<KnowledgeVO> results = new ArrayList<>();
         for (RerankerClient.ScoredDoc doc : filtered) {
             KnowledgeEntry entry = entryMap.get(doc.entryId);
