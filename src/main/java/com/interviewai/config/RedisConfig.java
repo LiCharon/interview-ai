@@ -1,5 +1,6 @@
 package com.interviewai.config;
 
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -57,11 +58,19 @@ public class RedisConfig {
     /**
      * JSON 序列化器：注册 JavaTimeModule 处理 LocalDateTime（否则缓存含时间字段的实体反序列化报错），
      * 时间序列化为 ISO 字符串而非时间戳，可读性更好
+     * <p>
+     * 必须 activateDefaultTyping：写入 @class 类型头，缓存读出时才能还原成具体 VO
+     * （否则 List&lt;KnowledgeVO&gt; 会被反序列化成 List&lt;LinkedHashMap&gt;，触发 ClassCastException）。
+     * Redis 只存本服务自己写入的数据，类型头无不可信输入风险。
      */
     private GenericJackson2JsonRedisSerializer jsonSerializer() {
         ObjectMapper objectMapper = new ObjectMapper();
         objectMapper.registerModule(new JavaTimeModule());
         objectMapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        objectMapper.activateDefaultTyping(
+                objectMapper.getPolymorphicTypeValidator(),
+                ObjectMapper.DefaultTyping.NON_FINAL,
+                JsonTypeInfo.As.PROPERTY);
         return new GenericJackson2JsonRedisSerializer(objectMapper);
     }
 
