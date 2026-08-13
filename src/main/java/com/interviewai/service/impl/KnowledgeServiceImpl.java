@@ -115,8 +115,8 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         knowledgeEntryMapper.insert(entry);
         log.info("知识库笔记创建成功: id={}, title={}", entry.getId(), entry.getTitle());
 
-        // 增量更新 BM25 索引（清洗 Markdown 噪声后建索引）
-        bm25Index.addOrUpdateDocument(entry.getId(),
+        // 增量更新 BM25 索引（清洗 Markdown 噪声后建索引，按用户隔离）
+        bm25Index.addOrUpdateDocument(entry.getUserId(), entry.getId(),
                 ContentCleaner.forEmbedding(entry.getTitle() + " " + entry.getContent()));
 
         // 异步生成 embedding（不阻塞创建响应）
@@ -163,7 +163,7 @@ public class KnowledgeServiceImpl implements KnowledgeService {
 
         // 如果标题或内容变了，增量更新 BM25 索引 + 重新生成 embedding
         if (request.getTitle() != null || request.getContent() != null) {
-            bm25Index.addOrUpdateDocument(entry.getId(),
+            bm25Index.addOrUpdateDocument(entry.getUserId(), entry.getId(),
                     ContentCleaner.forEmbedding(entry.getTitle() + " " + entry.getContent()));
         }
         if (request.getContent() != null) {

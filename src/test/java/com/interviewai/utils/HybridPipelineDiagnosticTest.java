@@ -81,9 +81,8 @@ class HybridPipelineDiagnosticTest {
             System.out.println("  QUERY: " + query);
             System.out.println("=".repeat(80));
 
-            // ===== Step 1: BM25 召回 =====
-            List<Long> bm25Ids = bm25Index.search(query, K * 2).stream()
-                    .filter(userEntryIds::contains).collect(Collectors.toList());
+            // ===== Step 1: BM25 召回（索引已按用户隔离） =====
+            List<Long> bm25Ids = bm25Index.search(query, userId, K * 2);
             System.out.println("\n  [Step 1] BM25 recall (topK*2=" + (K*2) + "):");
             for (int i = 0; i < bm25Ids.size(); i++) {
                 KnowledgeEntry e = entryMap.get(bm25Ids.get(i));

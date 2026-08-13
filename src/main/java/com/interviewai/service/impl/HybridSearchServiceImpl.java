@@ -92,12 +92,8 @@ public class HybridSearchServiceImpl implements HybridSearchService {
             return Collections.emptyList();
         }
 
-        // Step 2: BM25 关键词召回 — 全局索引搜索后按用户过滤
-        Set<Long> userEntryIds = allEntries.stream()
-                .map(KnowledgeEntry::getId).collect(Collectors.toSet());
-        List<Long> bm25Ids = bm25Index.search(keyword, topK * 2).stream()
-                .filter(userEntryIds::contains)
-                .collect(Collectors.toList());
+        // Step 2: BM25 关键词召回 — 索引已按用户隔离，直接搜该用户文档
+        List<Long> bm25Ids = bm25Index.search(keyword, userId, topK * 2);
 
         // Step 3: 向量语义召回 — chunk 级 + entry 级合并，不遗漏任何有 embedding 的笔记
         Set<Long> vectorIds = new LinkedHashSet<>();
@@ -241,13 +237,10 @@ public class HybridSearchServiceImpl implements HybridSearchService {
      * 单次召回：BM25 + 向量双路，不做融合，不做 Reranker。
      * 返回两路排名 ID 列表供调用方做跨查询 RRF 合并。
      */
-    private RecallResult recall(String keyword, List<KnowledgeEntry> allEntries,
-                                Set<Long> userEntryIds, List<KnowledgeChunk> allChunks,
-                                int recallTopK) {
-        // BM25
-        List<Long> bm25Ids = bm25Index.search(keyword, recallTopK).stream()
-                .filter(userEntryIds::contains)
-                .collect(Collectors.toList());
+    private RecallResult recall(String keyword, Long userId, List<KnowledgeEntry> allEntries,
+                                List<KnowledgeChunk> allChunks, int recallTopK) {
+        // BM25（索引已按用户隔离）
+        List<Long> bm25Ids = bm25Index.search(keyword, userId, recallTopK);
 
         // 向量
         float[] queryEmbedding = embeddingService.embed(keyword);
@@ -314,7 +307,7 @@ public class HybridSearchServiceImpl implements HybridSearchService {
         // Step 3: 多路召回（每个 query 一次 BM25 + 向量）
         List<RecallResult> allRecalls = new ArrayList<>();
         for (String q : queries) {
-            allRecalls.add(recall(q, allEntries, userEntryIds, allChunks, recallEach));
+            allRecalls.add(recall(q, userId, allEntries, allChunks, recallEach));
         }
 
         // Step 4: 跨查询 RRF 合并所有召回结果
@@ -408,11 +401,7 @@ public class HybridSearchServiceImpl implements HybridSearchService {
         long bm25Start = System.currentTimeMillis();
         List<Long> bm25Ids = Collections.emptyList();
         if (!empty) {
-            Set<Long> userEntryIds = allEntries.stream()
-                    .map(KnowledgeEntry::getId).collect(Collectors.toSet());
-            bm25Ids = bm25Index.search(keyword, topK).stream()
-                    .filter(userEntryIds::contains)
-                    .collect(Collectors.toList());
+            bm25Ids = bm25Index.search(keyword, userId, topK);
         }
         long bm25Time = System.currentTimeMillis() - bm25Start;
         report.put("bm25Results", toIdList(allEntries, bm25Ids));
@@ -480,9 +469,7 @@ public class HybridSearchServiceImpl implements HybridSearchService {
             }
 
             // BM25
-            List<Long> bm25Ids = bm25Index.search(eval.getQuery(), topK).stream()
-                    .filter(userEntryIds::contains)
-                    .collect(Collectors.toList());
+            List<Long> bm25Ids = bm25Index.search(eval.getQuery(), userId, topK);
             bm25RecallSum += recallAtK(relevant, bm25Ids);
             bm25MrrSum += mrr(relevant, bm25Ids);
 
@@ -718,8 +705,7 @@ public class HybridSearchServiceImpl implements HybridSearchService {
             if (relevant.isEmpty()) continue;
 
             // BM25 召回
-            List<Long> bm25Ids = bm25Index.search(eval.getQuery(), topK).stream()
-                    .filter(userEntryIds::contains).collect(Collectors.toList());
+            List<Long> bm25Ids = bm25Index.search(eval.getQuery(), userId, topK);
             List<String> bm25Contexts = idsToContents(bm25Ids, entryMap, entryParentContents);
 
             // 向量召回
