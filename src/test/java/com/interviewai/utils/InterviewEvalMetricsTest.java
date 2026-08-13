@@ -57,4 +57,28 @@ class InterviewEvalMetricsTest {
         assertTrue(Double.isNaN(InterviewEvalMetrics.mae(Collections.emptyList(), 70)));
         assertTrue(Double.isNaN(InterviewEvalMetrics.hitRate(Collections.emptyList(), 70, 10)));
     }
+
+    @Test
+    @DisplayName("std：样本标准差（n-1），实测样本 [85,87,87,88,87] → 1.095")
+    void std() {
+        List<Integer> scores = Arrays.asList(85, 87, 87, 88, 87);
+        assertEquals(1.095, InterviewEvalMetrics.std(scores), 0.001);
+    }
+
+    @Test
+    @DisplayName("std：哨兵剔除；n<2 或空输入返回 NaN")
+    void stdEdge() {
+        assertTrue(Double.isNaN(InterviewEvalMetrics.std(Collections.emptyList())));
+        assertTrue(Double.isNaN(InterviewEvalMetrics.std(Collections.singletonList(85))));
+        List<Integer> withSentinel = Arrays.asList(InterviewEvalJudge.FAILED, 85, 87);
+        assertEquals(1.414, InterviewEvalMetrics.std(withSentinel), 0.001);
+    }
+
+    @Test
+    @DisplayName("maxMinDiff：最大最小差，±3 分口径对应 <=6；哨兵剔除")
+    void maxMinDiff() {
+        assertEquals(3, InterviewEvalMetrics.maxMinDiff(Arrays.asList(85, 87, 87, 88, 87)));
+        assertEquals(5, InterviewEvalMetrics.maxMinDiff(
+                Arrays.asList(InterviewEvalJudge.FAILED, 85, 90)));
+    }
 }

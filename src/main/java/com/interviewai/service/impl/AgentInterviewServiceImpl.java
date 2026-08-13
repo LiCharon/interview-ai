@@ -522,9 +522,13 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
      * <p>
      * questionType 决定评分维度：BEHAVIOR 行为题评结构/具体性/反思，其他题型评正确性/深度/表达。
      */
-    private JSONObject runEvaluator(String question, String expectedPoints,
-                                     String userAnswer, boolean isFollowUp,
-                                     String questionType) {
+    /**
+     * Evaluator 评分 — 纯函数（temperature 固定 0.2 保证一致性）。
+     * 包级可见：供 AgentScoreStabilityTest 复用做重复评分稳定性评测。
+     */
+    JSONObject runEvaluator(String question, String expectedPoints,
+                            String userAnswer, boolean isFollowUp,
+                            String questionType) {
         String systemPrompt = PromptTemplate.buildEvaluatorSystemPrompt(questionType);
         String userPrompt = PromptTemplate.buildEvaluatorUserPrompt(
                 question, expectedPoints, userAnswer, isFollowUp);
