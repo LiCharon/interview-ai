@@ -168,6 +168,69 @@ class RagasRetrievalComparisonTest {
         printCrossGroupSummary(groups, groupResults, K_VALUES);
     }
 
+    @Test
+    @DisplayName("改写版对比：Hybrid vs Hybrid+Rewrite @ K=5（生产路径）")
+    void compareRewriteAtK5() {
+        final int K = 5;
+
+        List<String> groups = searchEvalMapper.selectList(
+                        new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<SearchEval>()
+                                .eq(SearchEval::getUserId, userId)
+                                .select(SearchEval::getEvalGroup))
+                .stream().map(SearchEval::getEvalGroup).distinct().sorted().collect(Collectors.toList());
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("\n");
+        sb.append("================================================================================\n");
+        sb.append("  Rewrite Comparison @ K=5: Hybrid vs Hybrid+Rewrite (生产路径)\n");
+        sb.append("================================================================================\n");
+
+        double totalHybCr = 0, totalRwCr = 0, totalHybCp = 0, totalRwCp = 0;
+        int totalN = 0;
+
+        for (String group : groups) {
+            List<SearchEval> evalList = searchEvalMapper.selectList(
+                    new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<SearchEval>()
+                            .eq(SearchEval::getUserId, userId)
+                            .eq(SearchEval::getEvalGroup, group));
+
+            double hybCr = 0, rwCr = 0, hybCp = 0, rwCp = 0;
+            int n = 0;
+            for (SearchEval eval : evalList) {
+                Set<Long> relevant = parseRelevantIds(eval.getRelevantIds());
+                if (relevant.isEmpty()) continue;
+
+                List<Long> hybIds = hybridSearchService.hybridSearch(eval.getQuery(), userId, K)
+                        .stream().map(KnowledgeVO::getId).collect(Collectors.toList());
+                List<Long> rwIds = hybridSearchService.hybridSearchWithRewrite(eval.getQuery(), userId, K)
+                        .stream().map(KnowledgeVO::getId).collect(Collectors.toList());
+
+                hybCr += contextRecall(relevant, hybIds, K);
+                rwCr += contextRecall(relevant, rwIds, K);
+                hybCp += contextPrecision(relevant, hybIds, K);
+                rwCp += contextPrecision(relevant, rwIds, K);
+                n++;
+            }
+            if (n == 0) continue;
+
+            totalHybCr += hybCr; totalRwCr += rwCr;
+            totalHybCp += hybCp; totalRwCp += rwCp;
+            totalN += n;
+
+            sb.append(String.format("  %-20s | %8.4f %8.4f | %8.4f %8.4f  [%dQ]\n",
+                    group,
+                    hybCp / n, rwCp / n,
+                    hybCr / n, rwCr / n, n));
+        }
+
+        sb.append(String.format("  %-20s | %8.4f %8.4f | %8.4f %8.4f  [%dQ]\n",
+                "TOTAL", totalHybCp / totalN, totalRwCp / totalN,
+                totalHybCr / totalN, totalRwCr / totalN, totalN));
+        sb.append("  Columns: Hybrid CP | Hybrid+RW CP | Hybrid CR | Hybrid+RW CR\n");
+        sb.append("================================================================================\n");
+        System.out.println(sb.toString());
+    }
+
     // ==================== 检索方法 ====================
 
     private List<Long> entryVectorSearch(String query, List<KnowledgeEntry> candidates, int topK) {
