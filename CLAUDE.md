@@ -1,13 +1,16 @@
 # CLAUDE.md — InterviewAI（AI 面试模拟系统）
 
 > 本文件是项目 **AI 协作宪法**：硬规则，违反即告警。体系化细节一律引用文档，不重复。
-> 引用文档：`devdocs/立项文档.md`（项目是什么/验收标准）→ `devdocs/功能大纲.md`（功能清单/整改批次）→ `devdocs/实施文档.md`（当批任务卡）→ `README.md`（运行/API/设计亮点）→ `AUDIT_REPORT_2026-08-10.md`（审计问题清单）。
+> 文档总地图：`docs/_INDEX.md`（职责矩阵，哪类信息去哪找）。流程规范：`docs/specs/AI_CODING_SPEC.md`（完整开发流程/闸门/Git 纪律，权威）。
+> 核心引用：`docs/devdocs/立项文档.md`（项目是什么/验收标准）→ `docs/devdocs/功能大纲.md`（功能清单/整改批次）→ `docs/devdocs/实施文档.md`（当批任务卡）→ `docs/journal/STATUS.md`（当前状态快照）→ `README.md`（运行/API/设计亮点）。
 
 ## 项目入口（动手前先读）
 
-- 项目范围/验收标准：`devdocs/立项文档.md`
-- 功能清单与整改批次：`devdocs/功能大纲.md`
-- 当批任务：`devdocs/实施文档.md`（每批开工先读对应任务卡）
+- 文档地图与职责矩阵：`docs/_INDEX.md`
+- 项目范围/验收标准：`docs/devdocs/立项文档.md`
+- 功能清单与整改批次：`docs/devdocs/功能大纲.md`
+- 当批任务：`docs/devdocs/实施文档.md`（每批开工先读对应任务卡）
+- 当前状态/已知坑：`docs/journal/STATUS.md`
 
 ## 本地运行
 
@@ -59,16 +62,14 @@ Result<T> { code, message, data }
 - **Markdown 渲染一律走 `utils/markdown.js` 的 `renderMarkdown()`（marked + DOMPurify 消毒），禁止裸 `v-html`**
 - 页面强制覆盖 5 状态：正常/空数据/加载中/请求错误/操作成功反馈
 
-## 当前状态（2026-08-10 整改中）
+## 当前状态（2026-08-31）
 
-- 按《AI_CODING_SPEC》10 步流程重新梳理：立项文档/功能大纲已锁定（devdocs/），宪法重写完成
-- **整改批次**：A（安全硬伤 5 项）✅ 已完成（2026-08-10，5 commit，148 测试全绿）；B（Agent 状态机健壮性 4 项）✅ 已完成（2026-08-10，4 commit，156 测试全绿）；C（事务与连接池 3 卡）✅ 已完成（2026-08-11，3 commit，189 测试全绿）；D 数据泄漏 / E 限流加固 / F 质量杂项 / G 补测试 后续（详见 `devdocs/功能大纲.md`）
-- 已知未修坑：chunk 外键 CASCADE 未生效（删笔记需代码补删 chunk，F 批）；API 用量日志 userId 未赋值（F 批）
-- 详细问题清单：`AUDIT_REPORT_2026-08-10.md`
+- 现状快照权威在 `docs/journal/STATUS.md`（进度/已知坑/下一步），此处只留一句：整改批次 A/B/C 已完成、D/E/F/G 待做，文档治理完成
+- 文档地图：`docs/_INDEX.md`（职责矩阵）
 
 ## 禁止修改文件（改前必须问用户）
 
-- `CLAUDE.md` / `README.md` / `devdocs/**`
+- `CLAUDE.md` / `README.md` / `docs/devdocs/**` / `docs/_INDEX.md`
 - `sql/**`（数据库迁移，改库必须新增 V 文件，禁改历史迁移）
 - `src/main/resources/application*.yml`（含 gitignored 的 application-dev.yml）
 - `.env.example` / `pom.xml` / `frontend/package.json` / `.github/workflows/*`
@@ -108,6 +109,10 @@ chore: 构建/配置
 - ❌ 硬编码 API Key / 密码 / 密钥（环境变量注入，dev 配置已 gitignore）
 - ❌ 提交 `.idea/` `target/` `node_modules/` `dist/` `*.log`
 - ❌ 前端直接操作 DOM、裸 `v-html`、localStorage 存敏感数据
+
+## 收尾四件套（里程碑/实体改动必做；全仓唯一权威定义，他处只引用）
+
+① `docs/journal/DEV_JOURNAL.md` 追加一条（做了什么/坑/量化） ② `docs/journal/STATUS.md` 同步现状 ③ 权威文档回填（功能大纲/立项文档，以代码为准） ④ `_INDEX.md` 与 STATUS 对齐（防悄悄过期）
 
 ## Token 预算控制
 
