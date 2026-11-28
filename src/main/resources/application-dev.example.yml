@@ -1,0 +1,39 @@
+# 开发环境配置（不提交到 Git，包含敏感信息）
+spring:
+  datasource:
+    url: jdbc:mysql://localhost:3306/interview_ai?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: root
+    password: ${MYSQL_PASSWORD:<your-mysql-password>}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  redis:
+    host: localhost
+    port: 6379
+    password: <your-secret>
+    database: 0
+    timeout: 3000ms
+    lettuce:
+      pool:
+        max-active: 8
+        max-idle: 8
+        min-idle: 0
+
+# JWT 密钥
+jwt:
+  secret: ${JWT_SECRET:interview-ai-jwt-secret-change-in-production}
+
+# DeepSeek API 密钥
+deepseek:
+  api-key: ${DEEPSEEK_API_KEY:<your-deepseek-api-key>}
+
+# 硅基流动 Embedding API（RAG 语义搜索用，BAAI/bge-m3 永久免费）
+siliconflow:
+  api-key: ${SILICONFLOW_API_KEY:<your-siliconflow-api-key>}
+  base-url: https://api.siliconflow.cn
+  embedding-model: BAAI/bge-m3
+  # Reranker 精排模型（cross-encoder，用于混合检索的最终排序）
+  rerank-model: BAAI/bge-reranker-v2-m3
+
+# 资料维护者注册码（开发环境测试用，可自行替换）
+app:
+  maintainer:
+    code: javakee2026

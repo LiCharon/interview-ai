@@ -67,6 +67,12 @@ mysql -u root -p --default-character-set=utf8mb4 < sql/V21__question_bank_expand
 
 ### 2. 配置文件
 
+`application-dev.yml` 含本机密钥，不入库。先复制模板，再填写自己的值：
+
+```bash
+cp src/main/resources/application-dev.example.yml src/main/resources/application-dev.yml
+```
+
 编辑 `src/main/resources/application-dev.yml`：
 
 ```yaml
