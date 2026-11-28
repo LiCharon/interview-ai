@@ -14,6 +14,13 @@
         <el-form-item prop="confirmPassword">
           <el-input v-model="form.confirmPassword" type="password" placeholder="确认密码" show-password />
         </el-form-item>
+        <el-form-item prop="isMaintainer">
+          <el-checkbox v-model="form.isMaintainer">我是资料维护者</el-checkbox>
+          <span class="form-hint">勾选后需填写维护码，普通学生不用勾选</span>
+        </el-form-item>
+        <el-form-item v-if="form.isMaintainer" prop="maintainerCode">
+          <el-input v-model="form.maintainerCode" placeholder="维护码" show-password />
+        </el-form-item>
         <el-form-item>
           <el-button type="primary" native-type="submit" :loading="loading" style="width:100%">
             {{ loading ? '注册中...' : '注册' }}
@@ -41,7 +48,9 @@ const loading = ref(false)
 const form = reactive({
   username: '',
   password: '',
-  confirmPassword: ''
+  confirmPassword: '',
+  isMaintainer: false,
+  maintainerCode: ''
 })
 
 const validateConfirm = (rule, value, callback) => {
@@ -64,6 +73,18 @@ const rules = {
   confirmPassword: [
     { required: true, message: '请确认密码', trigger: 'blur' },
     { validator: validateConfirm, trigger: 'blur' }
+  ],
+  maintainerCode: [
+    {
+      validator: (rule, value, callback) => {
+        if (form.isMaintainer && !value) {
+          callback(new Error('请填写维护码'))
+        } else {
+          callback()
+        }
+      },
+      trigger: 'blur'
+    }
   ]
 }
 
@@ -73,8 +94,13 @@ async function handleRegister() {
 
   loading.value = true
   try {
-    await register({ username: form.username, password: form.password })
-    ElMessage.success('注册成功！请登录')
+    await register({
+      username: form.username,
+      password: form.password,
+      // 不勾选维护者时不上送维护码，避免后端把它当成维护者申请
+      maintainerCode: form.isMaintainer ? form.maintainerCode : undefined
+    })
+    ElMessage.success(form.isMaintainer ? '维护者账号注册成功！请登录' : '注册成功！请登录')
     router.push('/login')
   } finally {
     loading.value = false
@@ -116,5 +142,10 @@ async function handleRegister() {
 .auth-footer a {
   color: var(--color-primary);
   text-decoration: none;
+}
+.form-hint {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
 }
 </style>

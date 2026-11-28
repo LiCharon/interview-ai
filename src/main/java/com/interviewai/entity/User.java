@@ -35,6 +35,9 @@ public class User {
     /** 求职意向 */
     private String targetPosition;
 
+    /** 业务角色 (STUDENT/MAINTAINER)，默认学生 */
+    private String role;
+
     /** 创建时间 */
     private LocalDateTime createdAt;
 

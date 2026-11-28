@@ -22,8 +22,11 @@
           </el-form-item>
           <el-row :gutter="16">
             <el-col :span="12">
-              <el-form-item label="目标岗位" prop="position">
-                <el-input v-model="form.position" placeholder="如：Java后端开发、产品经理、市场运营..." />
+              <el-form-item label="目标岗位" prop="positionCode">
+                <el-select v-model="form.positionCode" placeholder="选择目标岗位" style="width:100%"
+                           @change="handlePositionChange">
+                  <el-option v-for="p in positions" :key="p.code" :label="p.name" :value="p.code" />
+                </el-select>
               </el-form-item>
             </el-col>
             <el-col :span="12">
@@ -59,28 +62,18 @@
           </el-row>
           <el-form-item label="侧重方向">
             <el-select v-model="form.focusAreas" multiple filterable allow-create
-                       default-first-option placeholder="输入面试侧重点，如：Java基础、竞品分析、财务报表..."
+                       default-first-option placeholder="选择或输入训练侧重点"
                        style="width:100%">
-              <el-option label="💡 直接打字添加自定义方向" value="" disabled />
-              <el-option-group label="通用">
+              <el-option-group label="训练方向">
                 <el-option label="项目经验深挖" value="项目经验深挖" />
                 <el-option label="行为面试/软技能" value="行为面试/软技能" />
-                <el-option label="行业知识" value="行业知识" />
-                <el-option label="英语能力" value="英语能力" />
               </el-option-group>
-              <el-option-group label="技术岗参考">
+              <el-option-group label="技术考点">
                 <el-option label="计算机基础" value="计算机基础" />
                 <el-option label="编程语言深度" value="编程语言深度" />
                 <el-option label="数据库" value="数据库" />
                 <el-option label="系统设计/架构" value="系统设计/架构" />
                 <el-option label="算法/数据结构" value="算法/数据结构" />
-              </el-option-group>
-              <el-option-group label="非技术岗参考">
-                <el-option label="行业洞察" value="行业洞察" />
-                <el-option label="数据分析" value="数据分析" />
-                <el-option label="沟通协作" value="沟通协作" />
-                <el-option label="案例分析" value="案例分析" />
-                <el-option label="产品思维" value="产品思维" />
               </el-option-group>
             </el-select>
           </el-form-item>
@@ -89,16 +82,23 @@
         <!-- 岗位JD -->
         <div class="card">
           <h3 class="section-title">
-            岗位 JD
-            <el-button v-if="form.company" size="small" type="primary" text :loading="jdLoading"
+            岗位 JD（可选）
+            <el-button v-if="form.positionCode" size="small" type="primary" text :loading="jdLoading"
                        @click="handleGenerateJd">
-              AI 帮我生成JD
+              AI 生成训练用 JD
             </el-button>
           </h3>
           <el-form-item prop="jdContent" label-width="0">
             <el-input v-model="form.jdContent" type="textarea" :rows="6"
-                      placeholder="粘贴岗位JD原文，或输入公司名后点击「AI帮我生成JD」" />
+                      placeholder="粘贴真实岗位 JD；没有真实 JD 时，点「AI 生成训练用 JD」"
+                      @input="handleJdInput" />
           </el-form-item>
+          <el-alert v-if="jdGenerated" type="warning" :closable="false" show-icon
+                    title="这是训练用 JD，不是企业真实招聘信息"
+                    description="内容由 AI 依据岗位与简历生成，仅用于本次练习。确认后才会用它开始面试。" />
+          <el-checkbox v-if="jdGenerated" v-model="form.jdConfirmed" style="margin-top:8px">
+            我已确认这份训练用 JD
+          </el-checkbox>
         </div>
 
         <!-- 简历 -->
@@ -208,11 +208,11 @@
 </template>
 
 <script setup>
-import { ref, reactive } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import NavBar from '../components/NavBar.vue'
-import { startInterview, generateJd, uploadResume, analyzeResume, startAgentInterview } from '../api/interview'
+import { startInterview, generateJd, uploadResume, analyzeResume, startAgentInterview, getPositions } from '../api/interview'
 
 const router = useRouter()
 const formRef = ref(null)
@@ -225,27 +225,59 @@ const fileList = ref([])
 const resumeAnalyzing = ref(false)
 const showResumeAnalysis = ref(false)
 const resumeAnalysis = ref(null)
+// 岗位字典与 JD 生成状态
+const positions = ref([])
+const jdGenerated = ref(false)
 
 const form = reactive({
   mode: 'PIPELINE',
   position: '',
+  positionCode: '',
   company: '',
   difficulty: 'MEDIUM',
   jobType: 'DAILY_INTERN',
   questionCount: 5,
   focusAreas: ['项目经验深挖', '计算机基础', '数据库'],
   jdContent: '',
+  jdConfirmed: false,
   resumeContent: ''
 })
 
 const rules = {
-  position: [{ required: true, message: '请输入目标岗位', trigger: 'blur' }],
+  positionCode: [{ required: true, message: '请选择目标岗位', trigger: 'change' }],
   difficulty: [{ required: true, message: '请选择难度', trigger: 'change' }],
   jobType: [{ required: true, message: '请选择实习类型', trigger: 'change' }],
-  jdContent: [{ required: true, message: '请输入岗位JD', trigger: 'blur' }],
+  jdContent: [{ required: true, message: '请粘贴真实 JD，或先生成训练用 JD', trigger: 'blur' }],
   resumeContent: [
     { required: true, message: '请粘贴简历内容或上传PDF文件', trigger: 'change' }
   ]
+}
+
+onMounted(async () => {
+  try {
+    const res = await getPositions()
+    positions.value = res.data || []
+    // 只有一个岗位可选时直接选中，减少一步操作
+    if (positions.value.length === 1) {
+      form.positionCode = positions.value[0].code
+      form.position = positions.value[0].name
+    }
+  } catch {
+    // 拦截器已提示，页面仍可手动填写
+  }
+})
+
+function handlePositionChange(code) {
+  const target = positions.value.find(p => p.code === code)
+  form.position = target ? target.name : ''
+}
+
+function handleJdInput(value) {
+  // 学生粘贴真实 JD 后，生成标识与确认状态都应失效
+  jdGenerated.value = (value || '').includes('【训练用JD')
+  if (!jdGenerated.value) {
+    form.jdConfirmed = false
+  }
 }
 
 async function handleAnalyzeResume() {
@@ -296,15 +328,18 @@ async function handleFileChange(file) {
 }
 
 async function handleGenerateJd() {
-  if (!form.company) {
-    ElMessage.warning('请先输入公司名')
+  if (!form.positionCode) {
+    ElMessage.warning('请先选择目标岗位')
     return
   }
   jdLoading.value = true
   try {
-    const res = await generateJd(form.company, form.position, form.jobType)
+    // 公司可选：没有真实公司时也允许生成，但不能冒充真实招聘
+    const res = await generateJd(form.company || '', form.position, form.jobType)
     form.jdContent = res.data.jd
-    ElMessage.success('JD 已生成，你可以在此基础上修改')
+    jdGenerated.value = true
+    form.jdConfirmed = false
+    ElMessage.success('已生成训练用 JD，请检查并确认')
   } finally {
     jdLoading.value = false
   }
@@ -313,6 +348,10 @@ async function handleGenerateJd() {
 async function handleStart() {
   const valid = await formRef.value.validate().catch(() => false)
   if (!valid) return
+  if (jdGenerated.value && !form.jdConfirmed) {
+    ElMessage.warning('请先确认这份训练用 JD')
+    return
+  }
 
   submitting.value = true
   try {

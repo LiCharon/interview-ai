@@ -6,8 +6,10 @@ import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.interviewai.common.BusinessException;
+import com.interviewai.common.JdSource;
 import com.interviewai.common.PageResult;
 import com.interviewai.common.ResultCode;
+import com.interviewai.common.ScoreProfile;
 import com.interviewai.dto.request.InterviewStartRequest;
 import com.interviewai.dto.response.AnswerResultResponse;
 import com.interviewai.dto.response.FollowUpResultResponse;
@@ -16,14 +18,18 @@ import com.interviewai.dto.response.WeakTopicResponse;
 import com.interviewai.entity.InterviewQuestion;
 import com.interviewai.entity.InterviewRecord;
 import com.interviewai.entity.KnowledgeEntry;
+import com.interviewai.entity.QuestionBank;
 import com.interviewai.mapper.InterviewQuestionMapper;
 import com.interviewai.mapper.InterviewRecordMapper;
 import com.interviewai.mapper.KnowledgeEntryMapper;
+import com.interviewai.mapper.QuestionBankMapper;
 import com.interviewai.service.AiService;
 import com.interviewai.service.HybridSearchService;
 import com.interviewai.service.InterviewService;
+import com.interviewai.service.ScoreProfileRegistry;
 import com.interviewai.vo.InterviewDetailVO;
 import com.interviewai.vo.KnowledgeVO;
+import com.interviewai.vo.QuestionBankItemVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
@@ -66,6 +72,9 @@ public class InterviewServiceImpl implements InterviewService {
     private HybridSearchService hybridSearchService;
 
     @Resource
+    private QuestionBankMapper questionBankMapper;
+
+    @Resource
     private RedisTemplate<String, Object> redisTemplate;
 
     /** 编程式事务：只包"数据库写"阶段（毫秒级），AI 调用在事务外，避免长占连接池 */
@@ -78,11 +87,20 @@ public class InterviewServiceImpl implements InterviewService {
     /** 幂等锁 TTL：崩溃兜底（正常路径 finally 释放，不依赖 TTL） */
     private static final Duration IDEMPOTENT_LOCK_TTL = Duration.ofSeconds(60);
 
+    /**
+     * 评分档位注册表：无状态，直接在类内持有，避免给单测增加 mock 负担。
+     */
+    private final ScoreProfileRegistry scoreProfileRegistry = new ScoreProfileRegistry();
+
+    /** 当前出题与评分提示词版本，写入 interview_record.prompt_version */
+    private static final String PROMPT_VERSION = "2";
+
     // ==================== 1. 开始面试 ====================
 
     @Override
     public InterviewStartResponse startInterview(Long userId, InterviewStartRequest request) {
         // Step 1: 调 AI 生成题目（事务外：AI 最长 60s，不能占数据库连接；AI 失败不产生任何记录）
+        String bankDigest = buildBankDigest(request.getPositionCode());
         JSONArray aiQuestions = aiService.generateQuestions(
                 request.getPosition(),
                 request.getCompany(),
@@ -91,7 +109,9 @@ public class InterviewServiceImpl implements InterviewService {
                 request.getQuestionCount(),
                 request.getFocusAreas(),
                 request.getJdContent(),
-                request.getResumeContent()
+                request.getResumeContent(),
+                request.getPositionCode(),
+                bankDigest
         );
 
         // Step 2-3: 建记录 + 逐条插题（事务内，毫秒级，要么全成要么全没）
@@ -101,12 +121,18 @@ public class InterviewServiceImpl implements InterviewService {
             InterviewRecord record = new InterviewRecord();
             record.setUserId(userId);
             record.setPosition(request.getPosition());
+            record.setPositionCode(request.getPositionCode());
             record.setCompany(request.getCompany());
             record.setDifficulty(request.getDifficulty());
             record.setJobType(request.getJobType());
             record.setFocusAreas(request.getFocusAreas() != null
                     ? String.join(",", request.getFocusAreas()) : null);
             record.setJdContent(request.getJdContent());
+            // JD 来源：带生成标识的记为 GENERATED，其余视为学生提供的真实 JD
+            boolean generatedJd = request.getJdContent() != null
+                    && request.getJdContent().contains(JdSource.MARK);
+            record.setJdSource(generatedJd ? JdSource.GENERATED : JdSource.REAL);
+            record.setJdConfirmed(Boolean.TRUE.equals(request.getJdConfirmed()) || !generatedJd ? 1 : 0);
             record.setResumeContent(request.getResumeContent());
             record.setQuestionCount(aiQuestions.size());
             record.setStatus("IN_PROGRESS");
@@ -116,6 +142,7 @@ public class InterviewServiceImpl implements InterviewService {
 
             // Step 3: 逐条存入面试题目
             List<InterviewStartResponse.QuestionItem> questionItems = new ArrayList<>();
+            JSONArray profileSnapshot = new JSONArray();
 
             for (int i = 0; i < aiQuestions.size(); i++) {
                 JSONObject aiQ = aiQuestions.getJSONObject(i);
@@ -124,11 +151,28 @@ public class InterviewServiceImpl implements InterviewService {
                 question.setRecordId(record.getId());
                 question.setQuestion(aiQ.getStr("question"));
                 question.setQuestionType(aiQ.getStr("type"));
+                // 知识点用于评分时匹配公共题库资料；模型未返回时留空，回落按岗位取资料
+                question.setKnowledgePoint(aiQ.getStr("knowledgePoint"));
                 // expectedPoints 存为 JSON 字符串，评分时才用，不返回给用户
                 question.setExpectedPoints(JSONUtil.toJsonStr(aiQ.getJSONArray("expectedPoints")));
                 question.setQuestionOrder(i + 1);
+                // 生成题的依据来源记为模型通识；接题库后由题目自身来源覆盖
+                question.setSource("MODEL_COMMON");
+
+                // 岗位×题型评分档位：出题时定档，整场按此口径评分
+                ScoreProfile scoreProfile = scoreProfileRegistry.resolve(
+                        record.getPositionCode(), question.getQuestionType());
+                if (scoreProfile != null) {
+                    question.setScoreProfile(scoreProfile.getCode());
+                }
 
                 questionMapper.insert(question);
+
+                JSONObject profileItem = new JSONObject();
+                profileItem.put("order", i + 1);
+                profileItem.put("questionType", question.getQuestionType());
+                profileItem.put("scoreProfile", question.getScoreProfile());
+                profileSnapshot.add(profileItem);
 
                 // 构建返回给前端的题目项（不含 expectedPoints）
                 questionItems.add(InterviewStartResponse.QuestionItem.builder()
@@ -138,6 +182,16 @@ public class InterviewServiceImpl implements InterviewService {
                         .type(question.getQuestionType())
                         .build());
             }
+
+            // 考察与评价依据快照：维护者之后改题库或调权重，旧记录仍按当时口径回看
+            JSONObject snapshot = new JSONObject();
+            snapshot.put("positionCode", record.getPositionCode());
+            snapshot.put("position", record.getPosition());
+            snapshot.put("promptVersion", PROMPT_VERSION);
+            snapshot.put("questions", profileSnapshot);
+            record.setPromptVersion(PROMPT_VERSION);
+            record.setExamProfileSnapshot(snapshot.toString());
+            recordMapper.updateById(record);
 
             return InterviewStartResponse.builder()
                     .recordId(record.getId())
@@ -168,11 +222,14 @@ public class InterviewServiceImpl implements InterviewService {
                 throw new BusinessException(ResultCode.QUESTION_ALREADY_ANSWERED);
             }
 
-            // Step 3: 调 AI 评分
+            // Step 3: 调 AI 评分（按出题时定下的岗位×题型档位）
+            ScoreProfile profile = resolveProfile(record, question);
             JSONObject scoreResult = aiService.scoreAnswer(
                     question.getQuestion(),
                     question.getExpectedPoints(),
-                    answer
+                    answer,
+                    profile,
+                    resolveReferenceDigest(record, question)
             );
 
             // Step 4: 更新题目
@@ -197,6 +254,8 @@ public class InterviewServiceImpl implements InterviewService {
                     .supplement(scoreResult.getStr("supplement"))
                     .followUpQuestion("null".equals(scoreResult.getStr("followUpQuestion"))
                             ? null : scoreResult.getStr("followUpQuestion"))
+                    .referenceBasis(scoreResult.getStr("referenceBasis"))
+                    .dimensions(buildDimensions(profile, scoreResult))
                     .build();
         } finally {
             releaseSubmitLock(userId, recordId);
@@ -222,12 +281,15 @@ public class InterviewServiceImpl implements InterviewService {
                 throw new BusinessException(ResultCode.QUESTION_ALREADY_ANSWERED);
             }
 
-            // Step 2: 流式 AI 评分
+            // Step 2: 流式 AI 评分（按出题时定下的岗位×题型档位）
+            ScoreProfile profile = resolveProfile(record, question);
             JSONObject scoreResult = aiService.scoreAnswerStream(
                     question.getQuestion(),
                     question.getExpectedPoints(),
                     answer,
-                    onChunk);
+                    onChunk,
+                    profile,
+                    resolveReferenceDigest(record, question));
 
             // Step 3: 更新题目
             BigDecimal totalScore = new BigDecimal(scoreResult.getInt("totalScore"));
@@ -251,6 +313,8 @@ public class InterviewServiceImpl implements InterviewService {
                     .supplement(scoreResult.getStr("supplement"))
                     .followUpQuestion("null".equals(scoreResult.getStr("followUpQuestion"))
                             ? null : scoreResult.getStr("followUpQuestion"))
+                    .referenceBasis(scoreResult.getStr("referenceBasis"))
+                    .dimensions(buildDimensions(profile, scoreResult))
                     .build();
         } finally {
             releaseSubmitLock(userId, recordId);
@@ -282,11 +346,16 @@ public class InterviewServiceImpl implements InterviewService {
 
             for (InterviewQuestion q : questions) {
                 JSONObject item = new JSONObject();
+                item.put("order", q.getQuestionOrder());
                 item.put("question", q.getQuestion());
                 item.put("type", q.getQuestionType());
+                item.put("knowledgePoint", q.getKnowledgePoint());
+                item.put("source", q.getSource());
+                item.put("scoreProfile", q.getScoreProfile());
                 item.put("answer", q.getUserAnswer() != null ? q.getUserAnswer() : "未作答");
                 item.put("score", q.getScore());
                 item.put("feedback", q.getFeedback());
+                item.put("referenceBasis", extractReferenceBasis(q.getScoreBreakdown()));
                 questionsJson.add(item);
 
                 if (q.getScore() != null) {
@@ -306,14 +375,14 @@ public class InterviewServiceImpl implements InterviewService {
 
             // Step 5: 更新面试记录
             record.setReport(report);
-            record.setTotalScore(answeredCount > 0
+            record.setAvgScore(answeredCount > 0
                     ? totalScore.divide(new BigDecimal(answeredCount), 2, BigDecimal.ROUND_HALF_UP)
                     : BigDecimal.ZERO);
             record.setStatus("COMPLETED");
             record.setFinishedAt(LocalDateTime.now());
 
             recordMapper.updateById(record);
-            log.info("面试结束，报告生成完成: recordId={}, avgScore={}", recordId, record.getTotalScore());
+            log.info("面试结束，报告生成完成: recordId={}, avgScore={}", recordId, record.getAvgScore());
 
             return report;
         } finally {
@@ -355,11 +424,16 @@ public class InterviewServiceImpl implements InterviewService {
 
             for (InterviewQuestion q : questions) {
                 JSONObject item = new JSONObject();
+                item.put("order", q.getQuestionOrder());
                 item.put("question", q.getQuestion());
                 item.put("type", q.getQuestionType());
+                item.put("knowledgePoint", q.getKnowledgePoint());
+                item.put("source", q.getSource());
+                item.put("scoreProfile", q.getScoreProfile());
                 item.put("answer", q.getUserAnswer() != null ? q.getUserAnswer() : "未作答");
                 item.put("score", q.getScore());
                 item.put("feedback", q.getFeedback());
+                item.put("referenceBasis", extractReferenceBasis(q.getScoreBreakdown()));
                 questionsJson.add(item);
 
                 if (q.getScore() != null) {
@@ -384,7 +458,7 @@ public class InterviewServiceImpl implements InterviewService {
                     : BigDecimal.ZERO;
 
             record.setReport(report);
-            record.setTotalScore(avgScore);
+            record.setAvgScore(avgScore);
             record.setStatus("COMPLETED");
             record.setFinishedAt(LocalDateTime.now());
 
@@ -420,6 +494,8 @@ public class InterviewServiceImpl implements InterviewService {
                         .order(q.getQuestionOrder())
                         .question(q.getQuestion())
                         .type(q.getQuestionType())
+                        .source(q.getSource())
+                        .knowledgePoint(q.getKnowledgePoint())
                         .userAnswer(q.getUserAnswer())
                         .score(q.getScore())
                         .feedback(q.getFeedback())
@@ -432,12 +508,15 @@ public class InterviewServiceImpl implements InterviewService {
         return InterviewDetailVO.builder()
                 .recordId(record.getId())
                 .position(record.getPosition())
+                .positionCode(record.getPositionCode())
+                .jdSource(record.getJdSource())
+                .promptVersion(record.getPromptVersion())
                 .company(record.getCompany())
                 .difficulty(record.getDifficulty())
                 .jobType(record.getJobType())
                 .questionCount(record.getQuestionCount())
                 .answeredCount(answeredCount)
-                .totalScore(record.getTotalScore())
+                .avgScore(record.getAvgScore())
                 .status(record.getStatus())
                 .report(record.getReport())
                 .startedAt(record.getStartedAt())
@@ -507,7 +586,8 @@ public class InterviewServiceImpl implements InterviewService {
                     question.getQuestion(),
                     question.getFollowUpQuestion(),
                     question.getExpectedPoints(),
-                    answer);
+                    answer,
+                    resolveReferenceDigest(record, question));
 
             // Step 3: 更新题目
             BigDecimal totalScore = new BigDecimal(scoreResult.getInt("totalScore"));
@@ -556,7 +636,8 @@ public class InterviewServiceImpl implements InterviewService {
                     question.getFollowUpQuestion(),
                     question.getExpectedPoints(),
                     answer,
-                    onChunk);
+                    onChunk,
+                    resolveReferenceDigest(record, question));
 
             BigDecimal totalScore = new BigDecimal(scoreResult.getInt("totalScore"));
             question.setFollowUpAnswer(answer);
@@ -706,6 +787,148 @@ public class InterviewServiceImpl implements InterviewService {
         vo.setUpdatedAt(entry.getUpdatedAt());
 
         return vo;
+    }
+
+    // ==================== 评分档位 ====================
+
+    /**
+     * 取本题的评分档位：优先用题目上记录的 score_profile（出题时定档），
+     * 旧数据没有记录时按岗位+题型现算，再没有就返回 null 走原有三维。
+     */
+    private ScoreProfile resolveProfile(InterviewRecord record, InterviewQuestion question) {
+        ScoreProfile byCode = scoreProfileRegistry.byCode(question.getScoreProfile());
+        if (byCode != null) {
+            return byCode;
+        }
+        return scoreProfileRegistry.resolve(record.getPositionCode(), question.getQuestionType());
+    }
+
+    /**
+     * 把模型返回的维度分拼成前端可直接渲染的结构。
+     * 模型漏字段时补 0，不抛异常——单题维度缺失不该让整场面试失败。
+     */
+    private List<AnswerResultResponse.DimensionScore> buildDimensions(ScoreProfile profile, JSONObject scoreResult) {
+        if (profile == null) {
+            return null;
+        }
+        List<AnswerResultResponse.DimensionScore> dimensions = new ArrayList<>();
+        for (ScoreProfile.Dimension dim : profile.getDimensions()) {
+            Integer score = scoreResult.getInt(dim.getKey());
+            dimensions.add(AnswerResultResponse.DimensionScore.builder()
+                    .key(dim.getKey())
+                    .label(dim.getLabel())
+                    .score(score == null ? 0 : score)
+                    .max(dim.getMax())
+                    .build());
+        }
+        return dimensions;
+    }
+
+    /**
+     * 取该岗位已发布题目的摘要，注入出题提示词，让生成的题与公共题库保持同一套考点。
+     * 题库读取失败按「不注入」处理，不能因为参考素材缺失就阻断创建面试。
+     */
+    private String buildBankDigest(String positionCode) {
+        if (positionCode == null || positionCode.trim().isEmpty()) {
+            return null;
+        }
+        List<QuestionBankItemVO> items;
+        try {
+            items = questionBankMapper.selectPublishedByPosition(positionCode.trim(), null, 12);
+        } catch (Exception e) {
+            log.warn("读取岗位题库失败，本次出题不注入题库参考: positionCode={}", positionCode, e);
+            return null;
+        }
+        if (items == null || items.isEmpty()) {
+            return null;
+        }
+
+        StringBuilder sb = new StringBuilder();
+        for (QuestionBankItemVO item : items) {
+            sb.append("- [").append(item.getQuestionType())
+                    .append("/").append(item.getDifficulty()).append("] ")
+                    .append(item.getQuestion());
+            if (item.getKnowledgePoint() != null && !item.getKnowledgePoint().isEmpty()) {
+                sb.append("（知识点：").append(item.getKnowledgePoint()).append("）");
+            }
+            if (item.getFollowUpDirection() != null && !item.getFollowUpDirection().isEmpty()) {
+                sb.append("；").append(item.getFollowUpDirection());
+            }
+            if (item.getScoringPoints() != null && !item.getScoringPoints().isEmpty()) {
+                sb.append("；评分要点：").append(item.getScoringPoints());
+            }
+            sb.append("\n");
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 取本题评分可用的公共资料摘要：优先题库原题，其次同知识点，再回落同岗位同题型。
+     * 读取失败按「不注入」处理——资料缺失不能阻断评分。
+     */
+    private String resolveReferenceDigest(InterviewRecord record, InterviewQuestion question) {
+        List<String> collected = new ArrayList<>();
+        try {
+            if (question.getBankId() != null) {
+                QuestionBank bank = questionBankMapper.selectById(question.getBankId());
+                if (bank != null && bank.getReferenceMaterial() != null
+                        && !bank.getReferenceMaterial().trim().isEmpty()) {
+                    collected.add(bank.getReferenceMaterial().trim());
+                }
+            }
+            if (collected.isEmpty() && question.getKnowledgePoint() != null
+                    && !question.getKnowledgePoint().trim().isEmpty()) {
+                collected = questionBankMapper.selectReferenceByKnowledgePoint(
+                        question.getKnowledgePoint().trim(), 3);
+            }
+            if ((collected == null || collected.isEmpty())
+                    && record.getPositionCode() != null && !record.getPositionCode().trim().isEmpty()
+                    && question.getQuestionType() != null && !question.getQuestionType().trim().isEmpty()) {
+                collected = questionBankMapper.selectReferenceByPositionType(
+                        record.getPositionCode().trim(), question.getQuestionType().trim(), 4);
+            }
+            if (collected == null || collected.isEmpty()) {
+                if (record.getPositionCode() != null && !record.getPositionCode().trim().isEmpty()) {
+                    collected = questionBankMapper.selectReferenceByPosition(
+                            record.getPositionCode().trim(), 4);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("读取评分参考资料失败，本次不注入: recordId={}, questionId={}",
+                    record.getId(), question.getId(), e);
+            return null;
+        }
+        if (collected == null || collected.isEmpty()) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        int index = 1;
+        for (String material : collected) {
+            if (material == null || material.trim().isEmpty() || sb.indexOf(material.trim()) >= 0) {
+                continue;
+            }
+            sb.append("资料").append(index++).append("：").append(material.trim()).append("\n");
+        }
+        if (sb.length() == 0) {
+            return null;
+        }
+        String digest = sb.toString().trim();
+        return digest.length() > 1200 ? digest.substring(0, 1200) + "…" : digest;
+    }
+
+    /**
+     * 从评分明细中取「依据哪条资料」的标注，供报告引用；缺失时返回 null。
+     */
+    private String extractReferenceBasis(String scoreBreakdown) {
+        if (scoreBreakdown == null || scoreBreakdown.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            String basis = JSONUtil.parseObj(scoreBreakdown).getStr("referenceBasis");
+            return basis == null || basis.trim().isEmpty() ? null : basis.trim();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     // ==================== 幂等锁（防重复提交） ====================

@@ -2,7 +2,9 @@ package com.interviewai.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.interviewai.annotation.RequireRole;
 import com.interviewai.common.Result;
+import com.interviewai.common.UserRole;
 import com.interviewai.entity.ApiUsageLog;
 import com.interviewai.mapper.ApiUsageLogMapper;
 import io.swagger.v3.oas.annotations.Operation;
@@ -19,7 +21,8 @@ import java.util.*;
  */
 @RestController
 @RequestMapping("/api/admin/usage")
-@Tag(name = "Token用量", description = "DeepSeek API Token 消耗统计与明细查询")
+@RequireRole(UserRole.MAINTAINER)
+@Tag(name = "Token用量", description = "DeepSeek API Token 消耗统计与明细查询（仅资料维护者）")
 public class UsageController {
 
     @Resource

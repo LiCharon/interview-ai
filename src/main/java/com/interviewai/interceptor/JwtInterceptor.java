@@ -45,6 +45,8 @@ public class JwtInterceptor implements HandlerInterceptor {
         // 将用户信息存入 request 属性，方便 Controller 获取
         request.setAttribute("userId", jwtUtil.getUserId(token));
         request.setAttribute("username", jwtUtil.getUsername(token));
+        // 角色随 Token 下发；旧 Token 无 role claim 时按学生处理
+        request.setAttribute("role", jwtUtil.getRole(token));
 
         return true;
     }

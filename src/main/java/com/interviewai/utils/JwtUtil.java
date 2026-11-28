@@ -2,6 +2,7 @@ package com.interviewai.utils;
 
 import com.interviewai.common.BusinessException;
 import com.interviewai.common.ResultCode;
+import com.interviewai.common.UserRole;
 import io.jsonwebtoken.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -23,16 +24,29 @@ public class JwtUtil {
     private long expiration; // 毫秒
 
     /**
-     * 生成 JWT Token
+     * 生成 JWT Token（兼容旧调用：默认学生角色）
      *
      * @param userId   用户ID
      * @param username 用户名
      * @return JWT Token 字符串
      */
     public String generateToken(Long userId, String username) {
+        return generateToken(userId, username, UserRole.STUDENT);
+    }
+
+    /**
+     * 生成 JWT Token（携带业务角色）
+     *
+     * @param userId   用户ID
+     * @param username 用户名
+     * @param role     业务角色 STUDENT/MAINTAINER
+     * @return JWT Token 字符串
+     */
+    public String generateToken(Long userId, String username, String role) {
         Map<String, Object> claims = new HashMap<>();
         claims.put("userId", userId);
         claims.put("username", username);
+        claims.put("role", UserRole.orStudent(role));
 
         Date now = new Date();
         Date expireDate = new Date(now.getTime() + expiration);
@@ -87,5 +101,15 @@ public class JwtUtil {
     public String getUsername(String token) {
         Claims claims = parseToken(token);
         return claims.getSubject();
+    }
+
+    /**
+     * 从 Token 获取业务角色。
+     * 旧 Token 无 role claim，统一按学生处理，避免升级后强制全员重新登录。
+     */
+    public String getRole(String token) {
+        Claims claims = parseToken(token);
+        Object role = claims.get("role");
+        return UserRole.orStudent(role == null ? null : role.toString());
     }
 }

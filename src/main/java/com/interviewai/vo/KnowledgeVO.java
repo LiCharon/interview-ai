@@ -22,6 +22,11 @@ public class KnowledgeVO {
     private Integer isPublic;
     private String aiSummary;
     private Integer viewCount;
+    /** 公共发布状态：PUBLISHED / UNPUBLISHED / DRAFT */
+    private String status;
+    private Integer version;
+    /** 发布到公共库的维护者 ID */
+    private Long createdBy;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 

@@ -30,9 +30,14 @@ export function deleteInterview(recordId) {
   return request.delete(`/interview/${recordId}`)
 }
 
-/** AI生成模拟JD */
+/** AI生成训练用JD（公司可选） */
 export function generateJd(company, position, jobType = 'DAILY_INTERN') {
-  return request.get('/interview/jd-search', { params: { company, position, jobType } })
+  return request.get('/interview/jd-search', { params: { company: company || undefined, position, jobType } })
+}
+
+/** 岗位字典（三个岗位） */
+export function getPositions() {
+  return request.get('/positions')
 }
 
 /** 提交追问回答 */

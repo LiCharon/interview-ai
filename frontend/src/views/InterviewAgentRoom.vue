@@ -219,9 +219,9 @@ function processResponse(data) {
   if (data.status === 'COMPLETED') {
     messages.value.push({
       role: 'assistant',
-      content: `面试结束！综合评分：${data.totalScore || '?'}分`,
+      content: `面试结束！综合评分：${data.avgScore || '?'}分`,
       actionType: 'finish_interview',
-      score: data.totalScore
+      score: data.avgScore
     })
   }
 }
@@ -244,12 +244,12 @@ function handleSend() {
     // status 事件：本轮结束
     (status) => {
       interviewStatus.value = status.status || 'IN_PROGRESS'
-      if (status.totalScore != null) {
+      if (status.avgScore != null) {
         messages.value.push({
           role: 'assistant',
-          content: `面试结束！综合评分：${status.totalScore}分`,
+          content: `面试结束！综合评分：${status.avgScore}分`,
           actionType: 'finish_interview',
-          score: status.totalScore
+          score: status.avgScore
         })
       }
       sending.value = false

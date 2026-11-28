@@ -1,14 +1,19 @@
 package com.interviewai.controller;
 
 import com.interviewai.annotation.RateLimit;
+import com.interviewai.common.BusinessException;
+import com.interviewai.common.JdSource;
 import com.interviewai.common.Result;
+import com.interviewai.common.ResultCode;
 import com.interviewai.dto.request.AnswerSubmitRequest;
 import com.interviewai.dto.request.InterviewStartRequest;
 import com.interviewai.dto.response.AnswerResultResponse;
 import com.interviewai.dto.response.FollowUpResultResponse;
 import com.interviewai.dto.response.InterviewStartResponse;
 import com.interviewai.dto.response.WeakTopicResponse;
+import com.interviewai.entity.JobPosition;
 import com.interviewai.service.AiService;
+import com.interviewai.service.CatalogService;
 import com.interviewai.service.InterviewService;
 import com.interviewai.vo.InterviewDetailVO;
 import com.interviewai.vo.KnowledgeVO;
@@ -46,6 +51,9 @@ public class InterviewController {
     @Resource
     private AiService aiService;
 
+    @Resource
+    private CatalogService catalogService;
+
     // ========== 1. 创建面试（AI 出题） ==========
 
     @PostMapping("/start")
@@ -55,6 +63,22 @@ public class InterviewController {
             HttpServletRequest request,
             @Validated @RequestBody InterviewStartRequest req) {
         Long userId = (Long) request.getAttribute("userId");
+
+        // 岗位收敛为三选一：不存在 → 7002，停用 → 7005；同时用字典名覆盖前端传入的岗位名
+        JobPosition position = catalogService.requireEnabledPosition(req.getPositionCode());
+        req.setPosition(position.getName());
+
+        // JD：真实 JD 可选；缺失时必须先生成并确认训练用 JD，不能空着进面试
+        String jdContent = req.getJdContent();
+        if (jdContent == null || jdContent.trim().isEmpty()) {
+            throw new BusinessException(ResultCode.GENERATED_JD_NOT_CONFIRMED,
+                    "请先生成训练用 JD 并确认后再开始面试");
+        }
+        boolean generatedJd = jdContent.contains(JdSource.MARK);
+        if (generatedJd && !Boolean.TRUE.equals(req.getJdConfirmed())) {
+            throw new BusinessException(ResultCode.GENERATED_JD_NOT_CONFIRMED);
+        }
+
         InterviewStartResponse response = interviewService.startInterview(userId, req);
         return Result.success("AI 已生成 " + response.getQuestions().size() + " 道面试题", response);
     }
@@ -354,14 +378,20 @@ public class InterviewController {
     // ========== 11. AI 生成模拟 JD（增强功能） ==========
 
     @GetMapping("/jd-search")
-    @Operation(summary = "AI 生成模拟JD", description = "输入公司+岗位，AI 根据公开知识生成一份模拟岗位JD")
+    @Operation(summary = "AI 生成模拟JD", description = "输入岗位（公司可选），AI 生成一份带训练用标识的模拟岗位JD")
     @RateLimit(key = "jd_search", count = 20, time = 1, message = "JD生成频率过高，请稍后再试")
     public Result<Map<String, String>> jdSearch(
-            @Parameter(description = "公司名") @RequestParam String company,
+            @Parameter(description = "公司名（可选）") @RequestParam(required = false) String company,
             @Parameter(description = "岗位") @RequestParam String position,
             @Parameter(description = "实习类型") @RequestParam(defaultValue = "DAILY_INTERN") String jobType) {
         String jd = aiService.generateJd(company, position, jobType);
-        return Result.success(Map.of("jd", jd));
+        // 统一加标识：生成内容是训练设定，不是企业真实招聘信息
+        String markedJd = jd.startsWith(JdSource.MARK) ? jd : JdSource.MARK + "\n\n" + jd;
+        return Result.success(Map.of(
+                "jd", markedJd,
+                "source", JdSource.GENERATED,
+                "notice", "以上 JD 由 AI 生成，仅用于训练，不代表任何企业的真实招聘要求"
+        ));
     }
 
     // ========== 12. AI 简历分析 ==========

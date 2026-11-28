@@ -15,9 +15,9 @@
           </el-table-column>
           <el-table-column prop="difficulty" label="难度" width="80" align="center" />
           <el-table-column prop="questionCount" label="题数" width="60" align="center" />
-          <el-table-column prop="totalScore" label="得分" width="80" align="center">
+          <el-table-column prop="avgScore" label="得分" width="80" align="center">
             <template #default="{ row }">
-              <span :class="scoreClass(row.totalScore)">{{ row.totalScore ?? '-' }}</span>
+              <span :class="scoreClass(row.avgScore)">{{ row.avgScore ?? '-' }}</span>
             </template>
           </el-table-column>
           <el-table-column prop="status" label="状态" width="100" align="center">

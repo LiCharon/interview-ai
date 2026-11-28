@@ -1,7 +1,9 @@
 package com.interviewai.controller;
 
 import com.interviewai.annotation.RateLimit;
+import com.interviewai.annotation.RequireRole;
 import com.interviewai.common.Result;
+import com.interviewai.common.UserRole;
 import com.interviewai.dto.request.CreateKnowledgeRequest;
 import com.interviewai.dto.request.UpdateKnowledgeRequest;
 import com.interviewai.service.HybridSearchService;
@@ -102,6 +104,17 @@ public class KnowledgeController {
         return Result.success(null);
     }
 
+    @PutMapping("/{id}/publish-status")
+    @Operation(summary = "发布/下架公共笔记", description = "只改状态，不删除内容；下架后不再出现在公共列表（仅资料维护者）")
+    @RequireRole(UserRole.MAINTAINER)
+    public Result<Void> publishStatus(
+            @Parameter(description = "笔记ID") @PathVariable Long id,
+            @Parameter(description = "PUBLISHED 或 UNPUBLISHED") @RequestParam String status,
+            @Parameter(description = "操作者ID（从Token解析）") @RequestAttribute("userId") Long userId) {
+        knowledgeService.updatePublishStatus(id, status, userId);
+        return Result.success("状态已更新", null);
+    }
+
     @RateLimit(key = "knowledge_search", count = 30, time = 1, timeUnit = TimeUnit.DAYS,
                message = "今日 AI 搜索次数已用完，请明天再试")
     @GetMapping("/rag-search/ai")
@@ -176,6 +189,16 @@ public class KnowledgeController {
             @Parameter(description = "笔记ID") @PathVariable Long id,
             @Parameter(description = "用户ID（从Token解析）") @RequestAttribute("userId") Long userId) {
         return Result.success("AI 分析完成", knowledgeService.enrich(id, userId));
+    }
+
+    @GetMapping("/manage/public-list")
+    @Operation(summary = "维护者公共笔记列表", description = "含待发布与已下架，仅资料维护者可用")
+    @RequireRole(UserRole.MAINTAINER)
+    public Result<Object> managePublicList(
+            @Parameter(description = "状态（可选）：PUBLISHED / UNPUBLISHED / DRAFT") @RequestParam(required = false) String status,
+            @Parameter(description = "页码") @RequestParam(defaultValue = "1") @Min(1) int page,
+            @Parameter(description = "每页大小") @RequestParam(defaultValue = "10") @Min(1) @Max(50) int size) {
+        return Result.success(knowledgeService.managePublicList(status, page, size));
     }
 
     // ==================== 公开接口（免登录） ====================

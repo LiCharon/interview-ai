@@ -23,4 +23,7 @@ public class LoginResponse {
 
     @Schema(description = "昵称")
     private String nickname;
+
+    @Schema(description = "业务角色 STUDENT/MAINTAINER")
+    private String role;
 }

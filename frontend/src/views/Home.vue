@@ -73,9 +73,9 @@
             <el-table-column prop="company" label="公司" width="100">
               <template #default="{ row }">{{ row.company || '-' }}</template>
             </el-table-column>
-            <el-table-column prop="totalScore" label="得分" width="70" align="center">
+            <el-table-column prop="avgScore" label="得分" width="70" align="center">
               <template #default="{ row }">
-                <span :class="scoreClass(row.totalScore)">{{ row.totalScore ?? '-' }}</span>
+                <span :class="scoreClass(row.avgScore)">{{ row.avgScore ?? '-' }}</span>
               </template>
             </el-table-column>
             <el-table-column prop="status" label="状态" width="80" align="center">

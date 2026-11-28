@@ -5,6 +5,7 @@ import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.interviewai.common.BusinessException;
 import com.interviewai.common.ResultCode;
+import com.interviewai.common.ScoreProfile;
 import com.interviewai.utils.DeepSeekClient;
 import com.interviewai.utils.PromptTemplate;
 import lombok.extern.slf4j.Slf4j;
@@ -37,11 +38,27 @@ public class AiService {
                                        String difficulty, String jobType,
                                        int questionCount, List<String> focusAreas,
                                        String jdContent, String resumeContent) {
+        return generateQuestions(position, company, difficulty, jobType,
+                questionCount, focusAreas, jdContent, resumeContent, null, null);
+    }
+
+    /**
+     * 出题（可注入岗位题库参考）。
+     *
+     * @param positionCode 岗位编码，非空时要求覆盖四类题
+     * @param bankDigest   同岗位已发布题目摘要，可为 null
+     */
+    public JSONArray generateQuestions(String position, String company,
+                                       String difficulty, String jobType,
+                                       int questionCount, List<String> focusAreas,
+                                       String jdContent, String resumeContent,
+                                       String positionCode, String bankDigest) {
         // 第1步：组装 Prompt
         String systemPrompt = PromptTemplate.buildQuestionSystemPrompt();
         String userPrompt = PromptTemplate.buildQuestionUserPrompt(
                 position, company, difficulty, jobType,
-                questionCount, focusAreas, jdContent, resumeContent);
+                questionCount, focusAreas, jdContent, resumeContent,
+                positionCode, bankDigest);
 
         // 第2步：调 DeepSeek API
         String aiResponse = deepSeekClient.chat(systemPrompt, userPrompt, 0.7);
@@ -98,8 +115,32 @@ public class AiService {
      * @return JSONObject — 评分结果（totalScore/correctness/depth/expression/feedback/supplement/followUpQuestion）
      */
     public JSONObject scoreAnswer(String question, String expectedPoints, String userAnswer) {
-        String systemPrompt = PromptTemplate.buildScoreSystemPrompt();
-        String userPrompt = PromptTemplate.buildScoreUserPrompt(question, expectedPoints, userAnswer);
+        return scoreAnswer(question, expectedPoints, userAnswer, null);
+    }
+
+    /**
+     * 按指定评分档位对回答评分。
+     *
+     * @param profile 岗位×题型档位；为 null 时走原有 正确性/深度/表达 三维
+     * @return JSONObject — totalScore + 各维度字段 + feedback/supplement/followUpQuestion
+     */
+    public JSONObject scoreAnswer(String question, String expectedPoints, String userAnswer,
+                                  ScoreProfile profile) {
+        return scoreAnswer(question, expectedPoints, userAnswer, profile, null);
+    }
+
+    /**
+     * 按指定评分档位评分，并注入公共题库参考资料作为事实依据。
+     * referenceDigest 为空时与不注入资料的行为一致。
+     */
+    public JSONObject scoreAnswer(String question, String expectedPoints, String userAnswer,
+                                  ScoreProfile profile, String referenceDigest) {
+        boolean hasReference = referenceDigest != null && !referenceDigest.trim().isEmpty();
+        String systemPrompt = hasReference
+                ? PromptTemplate.buildScoreSystemPromptWithReference(profile)
+                : PromptTemplate.buildScoreSystemPrompt(profile);
+        String userPrompt = PromptTemplate.buildScoreUserPromptWithReference(
+                question, expectedPoints, userAnswer, profile, referenceDigest);
 
         String aiResponse = deepSeekClient.chat(systemPrompt, userPrompt, 0.3);
         String jsonStr = DeepSeekClient.cleanJson(aiResponse);
@@ -132,8 +173,30 @@ public class AiService {
      */
     public JSONObject scoreAnswerStream(String question, String expectedPoints,
                                         String userAnswer, Consumer<String> onChunk) {
-        String systemPrompt = PromptTemplate.buildScoreSystemPrompt();
-        String userPrompt = PromptTemplate.buildScoreUserPrompt(question, expectedPoints, userAnswer);
+        return scoreAnswerStream(question, expectedPoints, userAnswer, onChunk, null);
+    }
+
+    /**
+     * 按指定评分档位流式评分。profile 为 null 时行为与改造前一致。
+     */
+    public JSONObject scoreAnswerStream(String question, String expectedPoints,
+                                        String userAnswer, Consumer<String> onChunk,
+                                        ScoreProfile profile) {
+        return scoreAnswerStream(question, expectedPoints, userAnswer, onChunk, profile, null);
+    }
+
+    /**
+     * 按指定评分档位流式评分，并注入公共题库参考资料作为事实依据。
+     */
+    public JSONObject scoreAnswerStream(String question, String expectedPoints,
+                                        String userAnswer, Consumer<String> onChunk,
+                                        ScoreProfile profile, String referenceDigest) {
+        boolean hasReference = referenceDigest != null && !referenceDigest.trim().isEmpty();
+        String systemPrompt = hasReference
+                ? PromptTemplate.buildScoreSystemPromptWithReference(profile)
+                : PromptTemplate.buildScoreSystemPrompt(profile);
+        String userPrompt = PromptTemplate.buildScoreUserPromptWithReference(
+                question, expectedPoints, userAnswer, profile, referenceDigest);
 
         String fullResponse = deepSeekClient.chatStream(systemPrompt, userPrompt, 0.3, onChunk);
         String jsonStr = DeepSeekClient.cleanJson(fullResponse);
@@ -382,9 +445,20 @@ public class AiService {
      */
     public JSONObject scoreFollowUp(String originalQuestion, String followUpQuestion,
                                      String expectedPoints, String userAnswer) {
-        String systemPrompt = PromptTemplate.buildFollowUpScoreSystemPrompt();
-        String userPrompt = PromptTemplate.buildFollowUpScoreUserPrompt(
-                originalQuestion, followUpQuestion, expectedPoints, userAnswer);
+        return scoreFollowUp(originalQuestion, followUpQuestion, expectedPoints, userAnswer, null);
+    }
+
+    /**
+     * 追问评分，可注入公共题库参考资料作为事实依据。
+     */
+    public JSONObject scoreFollowUp(String originalQuestion, String followUpQuestion,
+                                     String expectedPoints, String userAnswer, String referenceDigest) {
+        boolean hasReference = referenceDigest != null && !referenceDigest.trim().isEmpty();
+        String systemPrompt = hasReference
+                ? PromptTemplate.buildFollowUpScoreSystemPromptWithReference()
+                : PromptTemplate.buildFollowUpScoreSystemPrompt();
+        String userPrompt = PromptTemplate.buildFollowUpScoreUserPromptWithReference(
+                originalQuestion, followUpQuestion, expectedPoints, userAnswer, referenceDigest);
 
         String aiResponse = deepSeekClient.chat(systemPrompt, userPrompt, 0.3);
         String jsonStr = DeepSeekClient.cleanJson(aiResponse);
@@ -414,9 +488,22 @@ public class AiService {
     public JSONObject scoreFollowUpStream(String originalQuestion, String followUpQuestion,
                                            String expectedPoints, String userAnswer,
                                            Consumer<String> onChunk) {
-        String systemPrompt = PromptTemplate.buildFollowUpScoreSystemPrompt();
-        String userPrompt = PromptTemplate.buildFollowUpScoreUserPrompt(
-                originalQuestion, followUpQuestion, expectedPoints, userAnswer);
+        return scoreFollowUpStream(originalQuestion, followUpQuestion, expectedPoints, userAnswer,
+                onChunk, null);
+    }
+
+    /**
+     * 流式追问评分，可注入公共题库参考资料作为事实依据。
+     */
+    public JSONObject scoreFollowUpStream(String originalQuestion, String followUpQuestion,
+                                           String expectedPoints, String userAnswer,
+                                           Consumer<String> onChunk, String referenceDigest) {
+        boolean hasReference = referenceDigest != null && !referenceDigest.trim().isEmpty();
+        String systemPrompt = hasReference
+                ? PromptTemplate.buildFollowUpScoreSystemPromptWithReference()
+                : PromptTemplate.buildFollowUpScoreSystemPrompt();
+        String userPrompt = PromptTemplate.buildFollowUpScoreUserPromptWithReference(
+                originalQuestion, followUpQuestion, expectedPoints, userAnswer, referenceDigest);
 
         String fullResponse = deepSeekClient.chatStream(systemPrompt, userPrompt, 0.3, onChunk);
         String jsonStr = DeepSeekClient.cleanJson(fullResponse);

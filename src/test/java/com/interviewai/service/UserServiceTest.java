@@ -158,7 +158,7 @@ class UserServiceTest {
             user.setNickname("管理员");
 
             when(userMapper.selectOne(any())).thenReturn(user);
-            when(jwtUtil.generateToken(1L, "admin")).thenReturn("jwt.token.here");
+            when(jwtUtil.generateToken(1L, "admin", "STUDENT")).thenReturn("jwt.token.here");
 
             LoginRequest req = new LoginRequest();
             req.setUsername("admin");
@@ -166,7 +166,7 @@ class UserServiceTest {
 
             LoginResponse resp = userService.login(req);
 
-            verify(jwtUtil).generateToken(1L, "admin");
+            verify(jwtUtil).generateToken(1L, "admin", "STUDENT");
             assertThat(resp.getToken()).isEqualTo("jwt.token.here");
             assertThat(resp.getUsername()).isEqualTo("admin");
         }

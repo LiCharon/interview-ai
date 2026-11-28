@@ -9,6 +9,7 @@ import com.interviewai.entity.InterviewQuestion;
 import com.interviewai.entity.InterviewRecord;
 import com.interviewai.mapper.InterviewQuestionMapper;
 import com.interviewai.mapper.InterviewRecordMapper;
+import com.interviewai.mapper.QuestionBankMapper;
 import com.interviewai.service.impl.InterviewServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -45,6 +46,8 @@ class InterviewServiceTest {
     private InterviewQuestionMapper questionMapper;
     @Mock
     private AiService aiService;
+    @Mock
+    private QuestionBankMapper questionBankMapper;
     @Mock
     private TransactionTemplate transactionTemplate;
 
@@ -174,7 +177,7 @@ class InterviewServiceTest {
 
             ArgumentCaptor<InterviewRecord> captor = ArgumentCaptor.forClass(InterviewRecord.class);
             verify(recordMapper).updateById(captor.capture());
-            assertThat(captor.getValue().getTotalScore())
+            assertThat(captor.getValue().getAvgScore())
                     .isEqualByComparingTo(BigDecimal.ZERO);
         }
 
@@ -227,7 +230,7 @@ class InterviewServiceTest {
 
             ArgumentCaptor<InterviewRecord> captor = ArgumentCaptor.forClass(InterviewRecord.class);
             verify(recordMapper).updateById(captor.capture());
-            assertThat(captor.getValue().getTotalScore())
+            assertThat(captor.getValue().getAvgScore())
                     .isEqualByComparingTo(new BigDecimal("85.00"));
         }
     }
@@ -265,7 +268,7 @@ class InterviewServiceTest {
             aiQuestions.add(q2);
 
             when(aiService.generateQuestions(anyString(), anyString(), anyString(),
-                    anyString(), anyInt(), any(), anyString(), anyString()))
+                    anyString(), anyInt(), any(), anyString(), anyString(), any(), any()))
                     .thenReturn(aiQuestions);
 
             InterviewStartRequest request = new InterviewStartRequest();

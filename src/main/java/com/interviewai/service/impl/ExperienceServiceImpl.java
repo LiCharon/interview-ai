@@ -12,6 +12,7 @@ import com.interviewai.mapper.ExperienceMapper;
 import com.interviewai.service.AiService;
 import com.interviewai.service.ExperienceService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 
@@ -43,10 +44,31 @@ public class ExperienceServiceImpl implements ExperienceService {
         if (StrUtil.isNotBlank(position)) {
             wrapper.like(InterviewExperience::getPosition, position);
         }
+        // 学生只看到已发布内容；下架的仍可通过详情回看
+        wrapper.eq(InterviewExperience::getStatus, "PUBLISHED");
         wrapper.orderByDesc(InterviewExperience::getCreatedAt);
 
         Page<InterviewExperience> pageResult = experienceMapper.selectPage(new Page<>(page, size), wrapper);
 
+        return PageResult.of(
+                pageResult.getTotal(), pageResult.getPages(),
+                pageResult.getCurrent(), pageResult.getSize(),
+                pageResult.getRecords());
+    }
+
+    @Override
+    public PageResult<InterviewExperience> manageList(String company, String status, int page, int size) {
+        LambdaQueryWrapper<InterviewExperience> wrapper = new LambdaQueryWrapper<>();
+        if (StrUtil.isNotBlank(company)) {
+            wrapper.like(InterviewExperience::getCompany, company);
+        }
+        // 维护者要能看到已下架内容，否则下架后无法重新发布
+        if (StrUtil.isNotBlank(status)) {
+            wrapper.eq(InterviewExperience::getStatus, status.trim().toUpperCase());
+        }
+        wrapper.orderByDesc(InterviewExperience::getCreatedAt);
+
+        Page<InterviewExperience> pageResult = experienceMapper.selectPage(new Page<>(page, size), wrapper);
         return PageResult.of(
                 pageResult.getTotal(), pageResult.getPages(),
                 pageResult.getCurrent(), pageResult.getSize(),
@@ -69,8 +91,30 @@ public class ExperienceServiceImpl implements ExperienceService {
     @Override
     public void create(InterviewExperience experience) {
         experience.setViewCount(0);
+        if (experience.getStatus() == null || experience.getStatus().isEmpty()) {
+            experience.setStatus("PUBLISHED");
+        }
+        if (experience.getVersion() == null) {
+            experience.setVersion(1);
+        }
         experienceMapper.insert(experience);
         log.info("面经录入成功: title={}, company={}", experience.getTitle(), experience.getCompany());
+    }
+
+    @Override
+    @CacheEvict(cacheNames = {"experienceDetail", "experienceHot"}, allEntries = true)
+    public void updateStatus(Long id, String status) {
+        if (!"PUBLISHED".equals(status) && !"UNPUBLISHED".equals(status)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "状态只能是 PUBLISHED 或 UNPUBLISHED");
+        }
+        InterviewExperience experience = experienceMapper.selectById(id);
+        if (experience == null) {
+            throw new BusinessException(ResultCode.EXPERIENCE_NOT_FOUND);
+        }
+        experience.setStatus(status);
+        experience.setVersion(experience.getVersion() == null ? 1 : experience.getVersion() + 1);
+        experienceMapper.updateById(experience);
+        log.info("面经状态变更: id={}, status={}, version={}", id, status, experience.getVersion());
     }
 
     @Override
@@ -82,6 +126,7 @@ public class ExperienceServiceImpl implements ExperienceService {
                                 .like(InterviewExperience::getTitle, keyword)
                                 .or()
                                 .like(InterviewExperience::getContent, keyword))
+                        .eq(InterviewExperience::getStatus, "PUBLISHED")
                         .orderByDesc(InterviewExperience::getViewCount)
                         .last("LIMIT 5"));
 
@@ -122,6 +167,7 @@ public class ExperienceServiceImpl implements ExperienceService {
     public List<InterviewExperience> getHot(int limit) {
         return experienceMapper.selectList(
                 new LambdaQueryWrapper<InterviewExperience>()
+                        .eq(InterviewExperience::getStatus, "PUBLISHED")
                         .orderByDesc(InterviewExperience::getViewCount)
                         .last("LIMIT " + limit));  // limit 来自 @RequestParam int，无注入风险
     }

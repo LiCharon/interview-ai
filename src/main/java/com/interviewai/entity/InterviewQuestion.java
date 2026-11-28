@@ -24,8 +24,20 @@ public class InterviewQuestion {
     /** 题目内容 */
     private String question;
 
-    /** 题型 (RESUME_DEEP_DIVE/JD_GAP/TECH_BASIC/PROJECT/BEHAVIOR) */
+    /** 题型 (RESUME_DEEP_DIVE/JD_GAP/TECH_BASIC/PROJECT/SCENARIO/BEHAVIOR) */
     private String questionType;
+
+    /** 来源题库ID，纯生成题为空 */
+    private Long bankId;
+
+    /** 依据来源 (RESUME/PUBLIC_MATERIAL/MODEL_COMMON/LEGACY) */
+    private String source;
+
+    /** 知识点 */
+    private String knowledgePoint;
+
+    /** 评分维度档位标识，如 JAVA_BACKEND:SCENARIO */
+    private String scoreProfile;
 
     /** AI期望得分点 (JSON数组) */
     private String expectedPoints;

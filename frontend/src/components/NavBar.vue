@@ -23,6 +23,12 @@
         <el-menu-item index="/knowledge">
           <el-icon><Notebook /></el-icon>知识库
         </el-menu-item>
+        <el-menu-item v-if="isMaintainer" index="/bank/manage">
+          <el-icon><Setting /></el-icon>题库维护
+        </el-menu-item>
+        <el-menu-item v-if="isMaintainer" index="/content/manage">
+          <el-icon><Document /></el-icon>公共资料维护
+        </el-menu-item>
       </el-menu>
     </div>
     <div class="navbar-right">
@@ -62,11 +68,14 @@ const activeMenu = computed(() => {
 })
 
 const username = localStorage.getItem('username') || '用户'
+// 角色在登录时写入，改角色需重新登录（后端仍会兜底校验 7004）
+const isMaintainer = localStorage.getItem('role') === 'MAINTAINER'
 
 function handleLogout() {
   localStorage.removeItem('token')
   localStorage.removeItem('username')
   localStorage.removeItem('userId')
+  localStorage.removeItem('role')
   router.push('/login')
 }
 </script>

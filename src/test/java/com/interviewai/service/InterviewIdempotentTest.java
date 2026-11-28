@@ -109,7 +109,7 @@ class InterviewIdempotentTest {
         when(recordMapper.selectById(RECORD_ID)).thenReturn(inProgressRecord);
         when(questionMapper.selectById(QUESTION_ID)).thenReturn(unansweredQuestion);
         when(valueOperations.setIfAbsent(anyString(), any(), any())).thenReturn(true);
-        when(aiService.scoreAnswer(anyString(), anyString(), anyString())).thenReturn(scoreResult());
+        when(aiService.scoreAnswer(anyString(), anyString(), anyString(), any(), any())).thenReturn(scoreResult());
 
         interviewService.submitAnswer(USER_ID, RECORD_ID, QUESTION_ID, "我的回答");
 
@@ -123,7 +123,7 @@ class InterviewIdempotentTest {
         when(recordMapper.selectById(RECORD_ID)).thenReturn(inProgressRecord);
         when(questionMapper.selectById(QUESTION_ID)).thenReturn(unansweredQuestion);
         when(valueOperations.setIfAbsent(anyString(), any(), any())).thenReturn(true);
-        when(aiService.scoreAnswer(anyString(), anyString(), anyString()))
+        when(aiService.scoreAnswer(anyString(), anyString(), anyString(), any(), any()))
                 .thenThrow(new RuntimeException("AI 超时"));
 
         assertThatThrownBy(() -> interviewService.submitAnswer(
@@ -145,7 +145,7 @@ class InterviewIdempotentTest {
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("请勿重复提交");
 
-        verify(aiService, never()).scoreAnswer(anyString(), anyString(), anyString());
+        verify(aiService, never()).scoreAnswer(anyString(), anyString(), anyString(), any(), any());
         // 抢锁失败不释放锁（锁属于正在处理中的第一个请求）
         verify(redisTemplate, never()).delete(anyString());
     }
@@ -172,11 +172,11 @@ class InterviewIdempotentTest {
         when(questionMapper.selectById(QUESTION_ID)).thenReturn(unansweredQuestion);
         when(valueOperations.setIfAbsent(anyString(), any(), any()))
                 .thenThrow(new RuntimeException("Redis 连接失败"));
-        when(aiService.scoreAnswer(anyString(), anyString(), anyString())).thenReturn(scoreResult());
+        when(aiService.scoreAnswer(anyString(), anyString(), anyString(), any(), any())).thenReturn(scoreResult());
 
         interviewService.submitAnswer(USER_ID, RECORD_ID, QUESTION_ID, "回答");
 
-        verify(aiService).scoreAnswer(anyString(), anyString(), anyString());
+        verify(aiService).scoreAnswer(anyString(), anyString(), anyString(), any(), any());
     }
 
     // ==================== 并发 ====================
@@ -187,7 +187,7 @@ class InterviewIdempotentTest {
         when(recordMapper.selectById(RECORD_ID)).thenReturn(inProgressRecord);
         when(questionMapper.selectById(QUESTION_ID)).thenReturn(unansweredQuestion);
         // AI 耗时模拟：让两个请求真正撞在同一时刻（第二个请求撞上锁）
-        when(aiService.scoreAnswer(anyString(), anyString(), anyString())).thenAnswer(inv -> {
+        when(aiService.scoreAnswer(anyString(), anyString(), anyString(), any(), any())).thenAnswer(inv -> {
             Thread.sleep(100);
             return scoreResult();
         });
@@ -218,6 +218,6 @@ class InterviewIdempotentTest {
         assertThat(success.get()).isEqualTo(1);
         assertThat(rejected.get()).isEqualTo(1);
         // AI 只被调用一次 = 只计费一次
-        verify(aiService, times(1)).scoreAnswer(anyString(), anyString(), anyString());
+        verify(aiService, times(1)).scoreAnswer(anyString(), anyString(), anyString(), any(), any());
     }
 }

@@ -24,3 +24,13 @@ export function getHotExperiences(limit = 10) {
 export function createExperience(data) {
   return request.post('/experience', data)
 }
+
+/** 维护者面经列表（含草稿与已下架） */
+export function getManageExperienceList(params) {
+  return request.get('/experience/manage/list', { params })
+}
+
+/** 面经发布 / 下架（仅维护者） */
+export function updateExperienceStatus(id, status) {
+  return request.put(`/experience/${id}/status`, null, { params: { status } })
+}

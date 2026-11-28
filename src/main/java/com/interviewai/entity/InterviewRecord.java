@@ -24,6 +24,9 @@ public class InterviewRecord {
     /** 面试岗位 */
     private String position;
 
+    /** 岗位编码 (JAVA_BACKEND/WEB_FRONTEND/AI_APP)，旧记录为空 */
+    private String positionCode;
+
     /** 目标公司 */
     private String company;
 
@@ -39,6 +42,18 @@ public class InterviewRecord {
     /** 岗位JD原文 */
     private String jdContent;
 
+    /** JD 来源 (REAL/GENERATED/LEGACY) */
+    private String jdSource;
+
+    /** 生成 JD 是否已确认: 0=未确认, 1=已确认/无需确认 */
+    private Integer jdConfirmed;
+
+    /** 本场考察与评价依据快照(JSON) */
+    private String examProfileSnapshot;
+
+    /** 出题与评分提示词版本 */
+    private String promptVersion;
+
     /** 简历文本 */
     private String resumeContent;
 
@@ -48,8 +63,8 @@ public class InterviewRecord {
     /** 题目总数 */
     private Integer questionCount;
 
-    /** 总分 */
-    private BigDecimal totalScore;
+    /** 各题平均分 */
+    private BigDecimal avgScore;
 
     /** 状态 (IN_PROGRESS/COMPLETED/ABORTED) */
     private String status;

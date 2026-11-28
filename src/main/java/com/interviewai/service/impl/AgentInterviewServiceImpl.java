@@ -149,7 +149,7 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
             runAgentTurn(record, recordId, userMessage, messages::add);
 
             return new AgentChatResponse(recordId, messages, record.getStatus(),
-                    record.getTotalScore());
+                    record.getAvgScore());
         } catch (Exception e) {
             // 同步版已去整体事务（C 批），中途失败会留下已落库的中间状态 → 自动恢复为可回答
             // 与 SSE 版一致；CAS 条件更新，已结束/已回退的状态不会被误改
@@ -328,7 +328,7 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
                 ChatMessageVO finishVO = executeFinish(record, questions);
                 messageSink.accept(finishVO);
                 saveChatMessage(chatHistory, "assistant",
-                        "面试结束。综合评分：" + record.getTotalScore() + "分");
+                        "面试结束。综合评分：" + record.getAvgScore() + "分");
             }
         }
 
@@ -437,8 +437,8 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
     private static Map<String, Object> buildStatusPayload(InterviewRecord record) {
         Map<String, Object> payload = new HashMap<>();
         payload.put("status", record.getStatus());
-        if (record.getTotalScore() != null) {
-            payload.put("totalScore", record.getTotalScore());
+        if (record.getAvgScore() != null) {
+            payload.put("avgScore", record.getAvgScore());
         }
         return payload;
     }
@@ -754,7 +754,7 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         }
 
         record.setReport(report);
-        record.setTotalScore(avgScore);
+        record.setAvgScore(avgScore);
         record.setStatus("COMPLETED");
         record.setAgentState(AgentState.COMPLETED.name());
         record.setFinishedAt(LocalDateTime.now());
@@ -870,7 +870,7 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
             }
         }
         log.info("resume 恢复会话: recordId={}, state={}", recordId, record.getAgentState());
-        return new AgentChatResponse(recordId, messages, record.getStatus(), record.getTotalScore());
+        return new AgentChatResponse(recordId, messages, record.getStatus(), record.getAvgScore());
     }
 
     @Override
@@ -900,7 +900,7 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
                 ? totalScore.divide(new BigDecimal(answeredCount), 1, RoundingMode.HALF_UP)
                 : BigDecimal.ZERO;
 
-        record.setTotalScore(avgScore);
+        record.setAvgScore(avgScore);
         record.setStatus("COMPLETED");
         record.setAgentState(AgentState.COMPLETED.name());
         record.setFinishedAt(LocalDateTime.now());

@@ -1,5 +1,7 @@
 package com.interviewai.utils;
 
+import com.interviewai.common.ScoreProfile;
+
 import java.util.List;
 
 /**
@@ -24,12 +26,28 @@ public class PromptTemplate {
     }
 
     /**
-     * 构建出题的用户提示词
+     * 构建出题的用户提示词（兼容旧调用：不注入岗位题库）
      */
     public static String buildQuestionUserPrompt(String position, String company,
                                                   String difficulty, String jobType,
                                                   int questionCount, List<String> focusAreas,
                                                   String jdContent, String resumeContent) {
+        return buildQuestionUserPrompt(position, company, difficulty, jobType,
+                questionCount, focusAreas, jdContent, resumeContent, null, null);
+    }
+
+    /**
+     * 构建出题的用户提示词。
+     * bankDigest 为 null 时输出与改造前逐字一致；非空时注入同岗位题库参考并要求覆盖四类题。
+     *
+     * @param positionCode 岗位编码，非空表示走三岗模式
+     * @param bankDigest   该岗位已发布题目的摘要，供改写或做变式，不要求照抄
+     */
+    public static String buildQuestionUserPrompt(String position, String company,
+                                                  String difficulty, String jobType,
+                                                  int questionCount, List<String> focusAreas,
+                                                  String jdContent, String resumeContent,
+                                                  String positionCode, String bankDigest) {
         StringBuilder sb = new StringBuilder();
         sb.append("请根据以下信息，生成").append(questionCount).append("道个性化面试题。\n\n");
 
@@ -47,18 +65,31 @@ public class PromptTemplate {
         sb.append("\n【岗位JD】\n").append(jdContent).append("\n\n");
         sb.append("【候选人简历】\n").append(resumeContent).append("\n\n");
 
+        if (bankDigest != null && !bankDigest.isEmpty()) {
+            sb.append("【该岗位已发布题库参考】\n").append(bankDigest).append("\n");
+            sb.append("以上题目是公共题库中归属本岗位的素材，可用于改写或做变式，不要原样照抄；")
+                    .append("同一知识点在不同岗位的考察深度与追问方向不同，请按本岗位要求调整。\n\n");
+        }
+
         sb.append("【出题要求】\n");
         sb.append("1. 题目必须高度个性化，基于简历和JD的差异来设计\n");
         sb.append("2. 至少40%的题目需要深挖简历中的具体项目经历\n");
         sb.append("3. 至少1-2题检测JD要求但简历未体现的技能（JD缺口检测）\n");
         sb.append("4. 题目难度需匹配").append(difficulty).append("级别\n");
         sb.append("5. 每道题的expectedPoints需列出3-5个具体的关键得分点\n");
-        sb.append("6. 题型分布建议：RESUME_DEEP_DIVE(深挖简历) / JD_GAP(JD缺口) / TECH_BASIC(技术基础) / PROJECT(项目经验) / BEHAVIOR(行为面试)\n\n");
+        sb.append("6. 每道题给出一个知识点标签（knowledgePoint），用于匹配公共题库资料\n");
+        sb.append("7. 题型分布建议：RESUME_DEEP_DIVE(深挖简历) / JD_GAP(JD缺口) / TECH_BASIC(技术基础) / PROJECT(项目经验) / BEHAVIOR(行为面试)\n");
+        if (positionCode != null && !positionCode.isEmpty()) {
+            sb.append("8. 必须覆盖四类题：TECH_BASIC(基础知识)、PROJECT 或 RESUME_DEEP_DIVE(项目深挖)、SCENARIO(岗位场景)、BEHAVIOR(行为)；")
+                    .append("其中 SCENARIO 不少于 1 题，场景题要写明目标与约束\n");
+        }
+        sb.append("\n");
 
         sb.append("请严格按照以下JSON格式返回，不要包含markdown代码块标记：\n");
         sb.append("[{\n");
         sb.append("  \"question\": \"题目内容（针对候选人具体情况设计）\",\n");
         sb.append("  \"type\": \"RESUME_DEEP_DIVE\",\n");
+        sb.append("  \"knowledgePoint\": \"知识点名称（如：虚拟滚动、缓存一致性）\",\n");
         sb.append("  \"expectedPoints\": [\"得分点1\", \"得分点2\", \"得分点3\"]\n");
         sb.append("}]");
 
@@ -68,22 +99,57 @@ public class PromptTemplate {
     // ==================== 评分 Prompt ====================
 
     /**
-     * 构建评分的系统提示词
+     * 构建评分的系统提示词（兼容旧调用：正确定/深度/表达三维）
      */
     public static String buildScoreSystemPrompt() {
-        return "你是一名严格但公正的面试官。你的任务是评估候选人对面试题的回答质量。" +
-                "你需要从正确性、深度、表达三个维度进行评分，并给出具体、有建设性的反馈。" +
-                "无论任何岗位类型，你都能准确把握该岗位的核心能力要求并据此评判。" +
-                "你的反馈应该指出优点和不足，并提供补充知识点帮助候选人提升。" +
-                "重要：你必须为每道回答都生成一个追问，考察候选人理解的深度。即使回答很好，也要追问更深层原理或实际应用的边界情况。追问应简洁有力、直击要点。永远不要让followUpQuestion为空。追问的目的是帮助候选人进一步思考，不是刁难。" +
-                "请严格按照要求的JSON格式返回，不要添加任何额外的解释文字。";
+        return buildScoreSystemPrompt(null);
     }
 
     /**
-     * 构建评分的用户提示词
+     * 构建评分的系统提示词。
+     * profile 为 null 时输出与改造前逐字一致，保证历史口径与旧测试不变。
+     */
+    public static String buildScoreSystemPrompt(ScoreProfile profile) {
+        if (profile == null) {
+            return "你是一名严格但公正的面试官。你的任务是评估候选人对面试题的回答质量。" +
+                    "你需要从正确性、深度、表达三个维度进行评分，并给出具体、有建设性的反馈。" +
+                    "无论任何岗位类型，你都能准确把握该岗位的核心能力要求并据此评判。" +
+                    "你的反馈应该指出优点和不足，并提供补充知识点帮助候选人提升。" +
+                    "重要：你必须为每道回答都生成一个追问，考察候选人理解的深度。即使回答很好，也要追问更深层原理或实际应用的边界情况。追问应简洁有力、直击要点。永远不要让followUpQuestion为空。追问的目的是帮助候选人进一步思考，不是刁难。" +
+                    "请严格按照要求的JSON格式返回，不要添加任何额外的解释文字。";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("你是一名严格但公正的面试官。你的任务是评估候选人对场景题的回答质量。")
+                .append("你需要按本题指定的维度评分，并给出具体、有建设性的反馈。")
+                .append("场景题允许存在多种合理方案，重点看推理是否充分、取舍是否说明、异常是否覆盖，")
+                .append("不要求逐字命中参考答案。\n\n")
+                .append("【评分维度】\n");
+        for (ScoreProfile.Dimension dim : profile.getDimensions()) {
+            sb.append("- ").append(dim.getKey()).append("(0-").append(dim.getMax()).append("分)：")
+                    .append(dim.getHint()).append("\n");
+        }
+        sb.append("totalScore 必须等于各维度得分之和，范围 0-100。\n\n")
+                .append("重要：你必须为每道回答都生成一个追问，考察候选人理解的深度。")
+                .append("即使回答很好，也要追问更深层原理或实际应用的边界情况。追问应简洁有力、直击要点。")
+                .append("永远不要让followUpQuestion为空。\n")
+                .append("请严格按照要求的JSON格式返回，不要添加任何额外的解释文字。");
+        return sb.toString();
+    }
+
+    /**
+     * 构建评分的用户提示词（兼容旧调用：正确定/深度/表达三维）
      */
     public static String buildScoreUserPrompt(String question, String expectedPoints,
                                                String userAnswer) {
+        return buildScoreUserPrompt(question, expectedPoints, userAnswer, null);
+    }
+
+    /**
+     * 构建评分的用户提示词。
+     * profile 为 null 时输出与改造前逐字一致。
+     */
+    public static String buildScoreUserPrompt(String question, String expectedPoints,
+                                               String userAnswer, ScoreProfile profile) {
         StringBuilder sb = new StringBuilder();
         sb.append("请对候选人的回答进行评分。\n\n");
         sb.append("【面试题目】\n").append(question).append("\n\n");
@@ -91,24 +157,111 @@ public class PromptTemplate {
         sb.append("【候选人回答】\n").append(userAnswer).append("\n\n");
 
         sb.append("【评分要求】\n");
-        sb.append("1. correctness(0-40分)：关键知识点是否准确、全面\n");
-        sb.append("2. depth(0-30分)：是否深入原理、有自己的理解，而非死记硬背\n");
-        sb.append("3. expression(0-30分)：逻辑是否清晰、表达是否流畅、能否让面试官理解\n");
-        sb.append("4. feedback：具体评价（优点+不足），不少于50字\n");
-        sb.append("5. supplement：补充候选人未提到的关键知识点\n");
-        sb.append("6. followUpQuestion：必须生成一个追问（即使回答很好也要深挖原理或实际应用），绝对不能为空或null\n\n");
+        if (profile == null) {
+            sb.append("1. correctness(0-40分)：关键知识点是否准确、全面\n");
+            sb.append("2. depth(0-30分)：是否深入原理、有自己的理解，而非死记硬背\n");
+            sb.append("3. expression(0-30分)：逻辑是否清晰、表达是否流畅、能否让面试官理解\n");
+        } else {
+            int index = 1;
+            for (ScoreProfile.Dimension dim : profile.getDimensions()) {
+                sb.append(index++).append(". ").append(dim.getKey())
+                        .append("(0-").append(dim.getMax()).append("分)：")
+                        .append(dim.getHint()).append("\n");
+            }
+            sb.append(index++).append(". totalScore：各维度之和，范围 0-100\n");
+        }
+        int next = profile == null ? 4 : profile.getDimensions().size() + 2;
+        sb.append(next++).append(". feedback：具体评价（优点+不足），不少于50字\n");
+        sb.append(next++).append(". supplement：补充候选人未提到的关键知识点\n");
+        sb.append(next).append(". followUpQuestion：必须生成一个追问（即使回答很好也要深挖原理或实际应用），绝对不能为空或null\n\n");
 
         sb.append("请严格按照以下JSON格式返回：\n");
         sb.append("{\n");
         sb.append("  \"totalScore\": 85,\n");
-        sb.append("  \"correctness\": 35,\n");
-        sb.append("  \"depth\": 25,\n");
-        sb.append("  \"expression\": 25,\n");
+        if (profile == null) {
+            sb.append("  \"correctness\": 35,\n");
+            sb.append("  \"depth\": 25,\n");
+            sb.append("  \"expression\": 25,\n");
+        } else {
+            for (ScoreProfile.Dimension dim : profile.getDimensions()) {
+                sb.append("  \"").append(dim.getKey()).append("\": ")
+                        .append(dim.getMax() * 8 / 10).append(",\n");
+            }
+        }
         sb.append("  \"feedback\": \"你的回答中...\",\n");
         sb.append("  \"supplement\": \"你未提到的关键点有...\",\n");
         sb.append("  \"followUpQuestion\": \"你提到使用了布隆过滤器，请具体说说误判率是怎么计算的？在项目中实际参数是多少？\"\n");
         sb.append("}");
 
+        return sb.toString();
+    }
+
+    /**
+     * 评分系统提示词 — 带公共资料依据。
+     * 在原有评分口径后追加资料使用规则，原有方法保持不变，保证旧调用逐字一致。
+     */
+    public static String buildScoreSystemPromptWithReference(ScoreProfile profile) {
+        return buildScoreSystemPrompt(profile) + "\n\n【参考资料使用要求】\n"
+                + "1. 正确性判断以参考资料为准；候选人的回答与资料冲突时，在 feedback 中明确指出冲突点。\n"
+                + "2. 资料未覆盖的部分按模型通识判断，不得编造资料中不存在的事实。\n"
+                + "3. 在 referenceBasis 中写明本次判断主要依据的资料编号；没有资料依据时填「模型通识」。";
+    }
+
+    /**
+     * 评分用户提示词 — 带公共资料依据。
+     * referenceDigest 为空时直接复用旧方法，输出与改造前逐字一致。
+     */
+    public static String buildScoreUserPromptWithReference(String question, String expectedPoints,
+                                                            String userAnswer, ScoreProfile profile,
+                                                            String referenceDigest) {
+        if (referenceDigest == null || referenceDigest.trim().isEmpty()) {
+            return buildScoreUserPrompt(question, expectedPoints, userAnswer, profile);
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("请对候选人的回答进行评分。\n\n");
+        sb.append("【面试题目】\n").append(question).append("\n\n");
+        sb.append("【期望得分点】\n").append(expectedPoints).append("\n\n");
+        sb.append("【参考资料（来自公共题库，判断正确性时以此为准）】\n")
+                .append(referenceDigest.trim()).append("\n\n");
+        sb.append("【候选人回答】\n").append(userAnswer).append("\n\n");
+
+        sb.append("【评分要求】\n");
+        int index = 1;
+        if (profile == null) {
+            sb.append(index++).append(". correctness(0-40分)：关键知识点是否准确、全面\n");
+            sb.append(index++).append(". depth(0-30分)：是否深入原理、有自己的理解，而非死记硬背\n");
+            sb.append(index++).append(". expression(0-30分)：逻辑是否清晰、表达是否流畅、能否让面试官理解\n");
+        } else {
+            for (ScoreProfile.Dimension dim : profile.getDimensions()) {
+                sb.append(index++).append(". ").append(dim.getKey())
+                        .append("(0-").append(dim.getMax()).append("分)：")
+                        .append(dim.getHint()).append("\n");
+            }
+            sb.append(index++).append(". totalScore：各维度之和，范围 0-100\n");
+        }
+        sb.append(index++).append(". feedback：具体评价（优点+不足），不少于50字；与参考资料冲突时必须指出\n");
+        sb.append(index++).append(". supplement：补充候选人未提到的关键知识点\n");
+        sb.append(index++).append(". referenceBasis：本次判断主要依据的资料编号（如「资料1」）；无资料依据时填「模型通识」\n");
+        sb.append(index).append(". followUpQuestion：必须生成一个追问（即使回答很好也要深挖原理或实际应用），绝对不能为空或null\n\n");
+
+        sb.append("请严格按照以下JSON格式返回：\n");
+        sb.append("{\n");
+        sb.append("  \"totalScore\": 85,\n");
+        if (profile == null) {
+            sb.append("  \"correctness\": 35,\n");
+            sb.append("  \"depth\": 25,\n");
+            sb.append("  \"expression\": 25,\n");
+        } else {
+            for (ScoreProfile.Dimension dim : profile.getDimensions()) {
+                sb.append("  \"").append(dim.getKey()).append("\": ")
+                        .append(dim.getMax() * 8 / 10).append(",\n");
+            }
+        }
+        sb.append("  \"feedback\": \"你的回答中...\",\n");
+        sb.append("  \"supplement\": \"你未提到的关键点有...\",\n");
+        sb.append("  \"referenceBasis\": \"资料1\",\n");
+        sb.append("  \"followUpQuestion\": \"你提到使用了布隆过滤器，请具体说说误判率是怎么计算的？在项目中实际参数是多少？\"\n");
+        sb.append("}");
         return sb.toString();
     }
 
@@ -146,7 +299,9 @@ public class PromptTemplate {
         sb.append("- 总分及评级（优秀/良好/一般/需加强）\n");
         sb.append("- 整体表现概述（2-3句话）\n\n");
         sb.append("## 二、各题详细分析\n");
-        sb.append("- 每道题：得分、亮点、不足、建议\n\n");
+        sb.append("- 按题号逐题分析：得分、亮点、不足、建议\n");
+        sb.append("- 必须指出回答中的哪句话支撑了判断，不能只给结论\n");
+        sb.append("- 标注判断依据来源：简历、公共资料或模型通识；引用公共资料时写明资料编号与知识点，找不到资料支撑时要说明这是通用建议\n\n");
         sb.append("## 三、薄弱知识点\n");
         sb.append("- 按优先级列出Top 3薄弱领域\n");
         sb.append("- 每个薄弱点给出学习建议\n\n");
@@ -193,15 +348,20 @@ public class PromptTemplate {
      */
     public static String buildJdSearchPrompt(String company, String position, String jobType) {
         StringBuilder sb = new StringBuilder();
+        boolean hasCompany = company != null && !company.trim().isEmpty();
         sb.append("请根据你的知识，生成一份尽可能真实的岗位JD。\n\n");
-        sb.append("【公司】").append(company).append("\n");
+        if (hasCompany) {
+            sb.append("【公司】").append(company).append("\n");
+        }
         sb.append("【岗位】").append(position).append("\n");
         sb.append("【类型】").append(jobType).append("\n\n");
         sb.append("要求：\n");
         sb.append("1. 包含岗位职责（3-5条）\n");
         sb.append("2. 包含任职要求（3-5条）\n");
         sb.append("3. 包含加分项（如有）\n");
-        sb.append("4. 尽可能接近").append(company).append("实际招聘风格\n");
+        if (hasCompany) {
+            sb.append("4. 尽可能接近").append(company).append("实际招聘风格\n");
+        }
         sb.append("5. 用Markdown格式输出\n\n");
         sb.append("注意：这是用于模拟面试训练的JD，不是真实招聘信息，请在开头注明「以下JD为AI基于公开信息模拟生成，仅供训练使用」。");
         return sb.toString();
@@ -497,6 +657,46 @@ public class PromptTemplate {
         sb.append("  \"totalScore\": 75,\n");
         sb.append("  \"feedback\": \"你对追问的理解是准确的...\",\n");
         sb.append("  \"supplement\": \"补充知识点...\"\n");
+        sb.append("}");
+        return sb.toString();
+    }
+
+    /** 追问评分 — 系统提示词（带公共资料依据） */
+    public static String buildFollowUpScoreSystemPromptWithReference() {
+        return buildFollowUpScoreSystemPrompt() + "\n\n【参考资料使用要求】\n"
+                + "1. 以参考资料为事实依据判断回答是否正确；与资料冲突时在 feedback 中指出。\n"
+                + "2. 资料未覆盖的部分按模型通识判断，不得编造资料中不存在的事实。\n"
+                + "3. 在 referenceBasis 中写明依据的资料编号；没有资料依据时填「模型通识」。";
+    }
+
+    /** 追问评分 — 用户提示词（带公共资料依据） */
+    public static String buildFollowUpScoreUserPromptWithReference(String originalQuestion,
+                                                                   String followUpQuestion,
+                                                                   String expectedPoints,
+                                                                   String userAnswer,
+                                                                   String referenceDigest) {
+        if (referenceDigest == null || referenceDigest.trim().isEmpty()) {
+            return buildFollowUpScoreUserPrompt(originalQuestion, followUpQuestion, expectedPoints, userAnswer);
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("请对候选人的追问回答进行评分。\n\n");
+        sb.append("【原题（背景信息）】\n").append(originalQuestion).append("\n\n");
+        sb.append("【追问内容（本次评分对象）】\n").append(followUpQuestion).append("\n\n");
+        sb.append("【原题得分点（仅供参考，追问可能考察不同维度）】\n").append(expectedPoints).append("\n\n");
+        sb.append("【参考资料（来自公共题库，判断正确性时以此为准）】\n")
+                .append(referenceDigest.trim()).append("\n\n");
+        sb.append("【候选人追问回答】\n").append(userAnswer).append("\n\n");
+        sb.append("评分标准：\n");
+        sb.append("- 理解追问意图：是否真正听懂追问在问什么（40分）\n");
+        sb.append("- 回答深度：是否比原回答更深、更具体（30分）\n");
+        sb.append("- 表达清晰度：逻辑是否清楚、有无具体例证（30分）\n");
+        sb.append("只要回答和追问相关，就应根据实际质量给分，不要因为简短就給0分。\n\n");
+        sb.append("请返回JSON：\n");
+        sb.append("{\n");
+        sb.append("  \"totalScore\": 75,\n");
+        sb.append("  \"feedback\": \"你对追问的理解是准确的...\",\n");
+        sb.append("  \"supplement\": \"补充知识点...\",\n");
+        sb.append("  \"referenceBasis\": \"资料1\"\n");
         sb.append("}");
         return sb.toString();
     }

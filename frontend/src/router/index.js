@@ -80,6 +80,18 @@ const routes = [
     meta: { title: '编辑笔记', requiresAuth: true }
   },
   {
+    path: '/bank/manage',
+    name: 'BankManage',
+    component: () => import('../views/BankManage.vue'),
+    meta: { title: '题库维护', requiresAuth: true, requiresMaintainer: true }
+  },
+  {
+    path: '/content/manage',
+    name: 'ContentManage',
+    component: () => import('../views/ContentManage.vue'),
+    meta: { title: '公共资料维护', requiresAuth: true, requiresMaintainer: true }
+  },
+  {
     path: '/profile',
     name: 'Profile',
     component: () => import('../views/Profile.vue'),
@@ -92,12 +104,14 @@ const router = createRouter({
   routes
 })
 
-// 路由守卫：未登录时跳转到登录页
+// 路由守卫：未登录跳登录页；维护者页面再校验角色（服务端仍会兜底 7004）
 router.beforeEach((to, from, next) => {
   document.title = to.meta.title ? `${to.meta.title} - AI面试模拟` : 'AI面试模拟系统'
   const token = localStorage.getItem('token')
   if (to.meta.requiresAuth && !token) {
     next('/login')
+  } else if (to.meta.requiresMaintainer && localStorage.getItem('role') !== 'MAINTAINER') {
+    next('/')
   } else {
     next()
   }

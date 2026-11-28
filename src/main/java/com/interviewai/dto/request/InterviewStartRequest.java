@@ -20,6 +20,12 @@ public class InterviewStartRequest {
     @Schema(description = "面试岗位", example = "Java后端开发", requiredMode = Schema.RequiredMode.REQUIRED)
     private String position;
 
+    @Schema(description = "岗位编码 (JAVA_BACKEND/WEB_FRONTEND/AI_APP)", example = "JAVA_BACKEND")
+    private String positionCode;
+
+    @Schema(description = "生成 JD 是否已确认；真实 JD 无需确认", example = "true")
+    private Boolean jdConfirmed;
+
     @Schema(description = "目标公司", example = "字节跳动")
     private String company;
 
@@ -41,8 +47,7 @@ public class InterviewStartRequest {
     @Schema(description = "侧重方向", example = "[\"java_basics\", \"mysql\", \"redis\"]")
     private List<String> focusAreas;
 
-    @NotBlank(message = "岗位JD不能为空")
-    @Schema(description = "岗位JD原文", requiredMode = Schema.RequiredMode.REQUIRED)
+    @Schema(description = "岗位JD原文；真实 JD 可选，缺失时由前端先生成训练用 JD 并确认", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
     private String jdContent;
 
     @NotBlank(message = "简历内容不能为空")

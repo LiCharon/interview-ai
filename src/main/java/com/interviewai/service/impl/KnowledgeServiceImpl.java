@@ -215,6 +215,24 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     }
 
     @Override
+    public void updatePublishStatus(Long id, String status, Long operatorId) {
+        if (!"PUBLISHED".equals(status) && !"UNPUBLISHED".equals(status)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "状态只能是 PUBLISHED 或 UNPUBLISHED");
+        }
+        KnowledgeEntry entry = knowledgeEntryMapper.selectById(id);
+        if (entry == null) {
+            throw new BusinessException(ResultCode.KNOWLEDGE_NOT_FOUND);
+        }
+        entry.setStatus(status);
+        // 公开与发布状态保持一致：下架后不再出现在公共列表
+        entry.setIsPublic("PUBLISHED".equals(status) ? 1 : 0);
+        entry.setVersion(entry.getVersion() == null ? 1 : entry.getVersion() + 1);
+        entry.setCreatedBy(operatorId);
+        knowledgeEntryMapper.updateById(entry);
+        log.info("公共笔记状态变更: id={}, status={}, operator={}", id, status, operatorId);
+    }
+
+    @Override
     public Object ragSearchWithSummary(String keyword, Long userId, int topK) {
         // Step 0: 语义缓存（三层缓存中的第 2 层）
         // 开放问答问法多变，精确 key 命中率低 → query 向量与缓存历史 query 比余弦，
@@ -396,6 +414,7 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     public PageResult<KnowledgeVO> getPublicList(int page, int size) {
         LambdaQueryWrapper<KnowledgeEntry> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(KnowledgeEntry::getIsPublic, 1)
+                .eq(KnowledgeEntry::getStatus, "PUBLISHED")
                 .orderByDesc(KnowledgeEntry::getViewCount);
 
         Page<KnowledgeEntry> pageResult = knowledgeEntryMapper.selectPage(new Page<>(page, size), wrapper);
@@ -404,6 +423,28 @@ public class KnowledgeServiceImpl implements KnowledgeService {
                 .map(this::toVO)
                 .collect(java.util.stream.Collectors.toList());
 
+        return PageResult.of(
+                pageResult.getTotal(), pageResult.getPages(),
+                pageResult.getCurrent(), pageResult.getSize(),
+                records);
+    }
+
+    @Override
+    public PageResult<KnowledgeVO> managePublicList(String status, int page, int size) {
+        LambdaQueryWrapper<KnowledgeEntry> wrapper = new LambdaQueryWrapper<>();
+        // 学生点了「公开」但还没发布，以及维护者下架过的笔记，都要出现在维护列表里；
+        // 否则下架后 is_public 被置 0，无法再找到并重发。
+        wrapper.and(w -> w.eq(KnowledgeEntry::getIsPublic, 1)
+                .or().in(KnowledgeEntry::getStatus, "PUBLISHED", "UNPUBLISHED"));
+        if (StrUtil.isNotBlank(status)) {
+            wrapper.eq(KnowledgeEntry::getStatus, status.trim().toUpperCase());
+        }
+        wrapper.orderByDesc(KnowledgeEntry::getUpdatedAt);
+
+        Page<KnowledgeEntry> pageResult = knowledgeEntryMapper.selectPage(new Page<>(page, size), wrapper);
+        List<KnowledgeVO> records = pageResult.getRecords().stream()
+                .map(this::toVO)
+                .collect(java.util.stream.Collectors.toList());
         return PageResult.of(
                 pageResult.getTotal(), pageResult.getPages(),
                 pageResult.getCurrent(), pageResult.getSize(),

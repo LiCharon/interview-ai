@@ -34,6 +34,12 @@ public interface KnowledgeService {
     /** 切换公开/私有状态 */
     void togglePublic(Long id, Long userId);
 
+    /**
+     * 发布 / 下架公共笔记（资料维护者）。
+     * 下架只改状态，个人数据与历史引用不受影响。
+     */
+    void updatePublishStatus(Long id, String status, Long operatorId);
+
     /** RAG 语义搜索 + AI 总结 */
     Object ragSearchWithSummary(String keyword, Long userId, int topK);
 
@@ -45,6 +51,9 @@ public interface KnowledgeService {
 
     /** 公开笔记列表（免登录） */
     PageResult<KnowledgeVO> getPublicList(int page, int size);
+
+    /** 维护者视角的公共笔记列表：含已下架与学生提交待发布的内容 */
+    PageResult<KnowledgeVO> managePublicList(String status, int page, int size);
 
     /** 公开笔记详情（免登录） */
     KnowledgeVO getPublicDetail(Long id);

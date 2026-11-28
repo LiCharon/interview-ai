@@ -33,8 +33,11 @@ public enum ResultCode {
     AGENT_STATE_CONFLICT(2012, "面试状态冲突，请刷新后重试"),
     REQUEST_IN_PROGRESS(2013, "操作处理中，请勿重复提交"),
 
-    // 业务错误码 3xxx — 面经相关
+    // 业务错误码 3xxx — 公共资料相关
     EXPERIENCE_NOT_FOUND(3001, "面经不存在"),
+    EXPERIENCE_UNPUBLISHED(3002, "该面经已下架"),
+    KNOWLEDGE_UNPUBLISHED(3003, "该资料已下架"),
+    CONTENT_VERSION_CONFLICT(3004, "内容已被他人修改，请刷新后重试"),
 
     // 业务错误码 4xxx — AI相关
     AI_TIMEOUT(4001, "AI服务响应超时，请稍后重试"),
@@ -53,7 +56,14 @@ public enum ResultCode {
     KNOWLEDGE_NOT_FOUND(6001, "笔记不存在"),
     KNOWLEDGE_NOT_BELONG(6002, "无权访问该笔记"),
     KNOWLEDGE_EMBEDDING_ERROR(6003, "向量生成失败，请稍后重试"),
-    KNOWLEDGE_EMBEDDING_NOT_READY(6004, "向量尚未生成，请稍后再试");
+    KNOWLEDGE_EMBEDDING_NOT_READY(6004, "向量尚未生成，请稍后再试"),
+
+    // 业务错误码 7xxx — 角色与岗位相关
+    MAINTAINER_CODE_ERROR(7001, "维护码错误，无法注册为资料维护者"),
+    POSITION_NOT_SUPPORTED(7002, "该岗位不在本次训练范围内"),
+    GENERATED_JD_NOT_CONFIRMED(7003, "请先确认训练用 JD 再开始面试"),
+    NO_MAINTAINER_PERMISSION(7004, "仅资料维护者可执行该操作"),
+    POSITION_DISABLED(7005, "该岗位已停用");
 
     private final int code;
     private final String message;

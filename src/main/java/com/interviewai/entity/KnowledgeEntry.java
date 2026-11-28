@@ -52,6 +52,15 @@ public class KnowledgeEntry {
     /** 浏览数 */
     private Integer viewCount;
 
+    /** 状态 (PUBLISHED/UNPUBLISHED/DRAFT) */
+    private String status;
+
+    /** 版本号 */
+    private Integer version;
+
+    /** 发布到公共库的维护者ID */
+    private Long createdBy;
+
     /** 创建时间 */
     private LocalDateTime createdAt;
 

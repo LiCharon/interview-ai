@@ -55,3 +55,13 @@ export function getPublicKnowledgeDetail(id) {
   return request.get(`/knowledge/public/${id}`)
 }
 
+/** 维护者公共笔记列表（含待发布与已下架） */
+export function getManagePublicKnowledgeList(params) {
+  return request.get('/knowledge/manage/public-list', { params })
+}
+
+/** 公共笔记发布 / 下架（仅维护者） */
+export function updateKnowledgePublishStatus(id, status) {
+  return request.put(`/knowledge/${id}/publish-status`, null, { params: { status } })
+}
+

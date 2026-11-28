@@ -29,4 +29,7 @@ public class UserVO {
 
     @Schema(description = "求职意向")
     private String targetPosition;
+
+    @Schema(description = "业务角色 STUDENT/MAINTAINER")
+    private String role;
 }

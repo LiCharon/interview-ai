@@ -31,4 +31,11 @@ public class RegisterRequest {
 
     @Schema(description = "求职意向", example = "Java后端开发")
     private String targetPosition;
+
+    /**
+     * 维护码：仅在注册资料维护者时填写，由服务端与配置项比对。
+     * 不填即注册为学生；填错直接拒绝，不会静默降级。
+     */
+    @Schema(description = "资料维护者维护码（可选，填错则拒绝注册）", example = "******")
+    private String maintainerCode;
 }

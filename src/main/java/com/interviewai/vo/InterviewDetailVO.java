@@ -23,6 +23,15 @@ public class InterviewDetailVO {
     @Schema(description = "面试岗位")
     private String position;
 
+    @Schema(description = "岗位编码，旧记录为空")
+    private String positionCode;
+
+    @Schema(description = "JD 来源 (REAL/GENERATED/LEGACY)")
+    private String jdSource;
+
+    @Schema(description = "出题与评分提示词版本")
+    private String promptVersion;
+
     @Schema(description = "目标公司")
     private String company;
 
@@ -39,7 +48,7 @@ public class InterviewDetailVO {
     private Integer answeredCount;
 
     @Schema(description = "当前总分")
-    private BigDecimal totalScore;
+    private BigDecimal avgScore;
 
     @Schema(description = "状态 (IN_PROGRESS/COMPLETED/ABORTED)")
     private String status;
@@ -74,6 +83,12 @@ public class InterviewDetailVO {
 
         @Schema(description = "题型")
         private String type;
+
+        @Schema(description = "依据来源 (RESUME/PUBLIC_MATERIAL/MODEL_COMMON/LEGACY)")
+        private String source;
+
+        @Schema(description = "知识点")
+        private String knowledgePoint;
 
         @Schema(description = "用户回答（null=未作答）")
         private String userAnswer;

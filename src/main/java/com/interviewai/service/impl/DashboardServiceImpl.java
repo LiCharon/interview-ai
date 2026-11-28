@@ -52,12 +52,12 @@ public class DashboardServiceImpl implements DashboardService {
                 .count();
 
         BigDecimal avgScore = completedRecords.stream()
-                .filter(r -> r.getTotalScore() != null)
-                .map(InterviewRecord::getTotalScore)
+                .filter(r -> r.getAvgScore() != null)
+                .map(InterviewRecord::getAvgScore)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
-        if (!completedRecords.isEmpty() && completedRecords.stream().anyMatch(r -> r.getTotalScore() != null)) {
+        if (!completedRecords.isEmpty() && completedRecords.stream().anyMatch(r -> r.getAvgScore() != null)) {
             avgScore = avgScore.divide(
-                    new BigDecimal(completedRecords.stream().filter(r -> r.getTotalScore() != null).count()),
+                    new BigDecimal(completedRecords.stream().filter(r -> r.getAvgScore() != null).count()),
                     1, RoundingMode.HALF_UP);
         }
 
@@ -68,8 +68,8 @@ public class DashboardServiceImpl implements DashboardService {
         scoreDistribution.put("average", 0);   // 60-69
         scoreDistribution.put("poor", 0);      // <60
         for (InterviewRecord r : completedRecords) {
-            if (r.getTotalScore() == null) continue;
-            int s = r.getTotalScore().intValue();
+            if (r.getAvgScore() == null) continue;
+            int s = r.getAvgScore().intValue();
             if (s >= 85) scoreDistribution.merge("excellent", 1, Integer::sum);
             else if (s >= 70) scoreDistribution.merge("good", 1, Integer::sum);
             else if (s >= 60) scoreDistribution.merge("average", 1, Integer::sum);
@@ -90,7 +90,7 @@ public class DashboardServiceImpl implements DashboardService {
                     m.put("id", r.getId());
                     m.put("position", r.getPosition());
                     m.put("company", r.getCompany());
-                    m.put("totalScore", r.getTotalScore());
+                    m.put("avgScore", r.getAvgScore());
                     m.put("status", r.getStatus());
                     m.put("startedAt", r.getStartedAt());
                     m.put("finishedAt", r.getFinishedAt());
@@ -123,9 +123,9 @@ public class DashboardServiceImpl implements DashboardService {
         Map<String, List<BigDecimal>> monthly = new TreeMap<>();
         for (InterviewRecord r : completedRecords) {
             if (r.getFinishedAt() == null || r.getFinishedAt().isBefore(sixMonthsAgo)) continue;
-            if (r.getTotalScore() == null) continue;
+            if (r.getAvgScore() == null) continue;
             String month = r.getFinishedAt().format(fmt);
-            monthly.computeIfAbsent(month, k -> new ArrayList<>()).add(r.getTotalScore());
+            monthly.computeIfAbsent(month, k -> new ArrayList<>()).add(r.getAvgScore());
         }
 
         List<Map<String, Object>> trend = new ArrayList<>();

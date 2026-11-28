@@ -41,3 +41,7 @@ dist/
 
 # AI 宪法全局副本：本地维护不入 git（权威在 ~/.dsh/AGENTS.md）
 AGENTS.md
+
+# 本地协作文档与 Claude 项目指引
+/docs/
+/CLAUDE.md

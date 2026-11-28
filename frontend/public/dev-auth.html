@@ -1,0 +1,15 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>dev auth bridge</title></head>
+<body>
+<!-- 仅供本地开发与自动化测试注入登录态使用，生产构建不会携带任何凭据 -->
+<script>
+  var p = new URLSearchParams(location.search);
+  if (p.get('token')) localStorage.setItem('token', p.get('token'));
+  if (p.get('role')) localStorage.setItem('role', p.get('role'));
+  if (p.get('username')) localStorage.setItem('username', p.get('username'));
+  if (p.get('userId')) localStorage.setItem('userId', p.get('userId'));
+  location.replace(p.get('target') || '/');
+</script>
+</body>
+</html>

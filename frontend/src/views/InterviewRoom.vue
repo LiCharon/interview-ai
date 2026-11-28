@@ -83,8 +83,16 @@
           <span :class="scoreClass(currentQuestion.score)">{{ currentQuestion.score }} 分</span>
         </h4>
 
-        <!-- 分数条 -->
-        <div class="score-bars" v-if="currentQuestion.scoreBreakdown">
+        <!-- 分数条：优先展示岗位×题型的维度明细，旧数据回落到三维 -->
+        <div class="score-bars" v-if="currentQuestion.dimensions && currentQuestion.dimensions.length">
+          <div class="score-item" v-for="dim in currentQuestion.dimensions" :key="dim.key">
+            <span>{{ dim.label }}</span>
+            <el-progress :percentage="dim.score" :color="barColor(dim.score)"
+                         :stroke-width="8" style="flex:1;margin:0 12px" />
+            <span>{{ dim.score }}/{{ dim.max }}</span>
+          </div>
+        </div>
+        <div class="score-bars" v-else-if="currentQuestion.scoreBreakdown">
           <div class="score-item">
             <span>正确性</span>
             <el-progress :percentage="breakdown.correctness" :color="barColor(breakdown.correctness)"
@@ -271,6 +279,7 @@ async function handleSubmit() {
     (data) => {
       q.userAnswer = answerText
       q.score = data.totalScore
+      q.dimensions = data.dimensions || []
       q.scoreBreakdown = { correctness: data.correctness, depth: data.depth, expression: data.expression }
       q.feedback = data.feedback
       q.supplement = data.supplement
@@ -287,6 +296,7 @@ async function handleSubmit() {
         const res = await submitAnswer(recordId, q.questionId, answerText)
         q.userAnswer = answerText
         q.score = res.data.totalScore
+        q.dimensions = res.data.dimensions || []
         q.scoreBreakdown = { correctness: res.data.correctness, depth: res.data.depth, expression: res.data.expression }
         q.feedback = res.data.feedback
         q.supplement = res.data.supplement

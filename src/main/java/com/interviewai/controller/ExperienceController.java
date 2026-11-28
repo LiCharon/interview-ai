@@ -1,7 +1,9 @@
 package com.interviewai.controller;
 
 import com.interviewai.annotation.RateLimit;
+import com.interviewai.annotation.RequireRole;
 import com.interviewai.common.Result;
+import com.interviewai.common.UserRole;
 import com.interviewai.entity.InterviewExperience;
 import com.interviewai.service.ExperienceService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -12,6 +14,7 @@ import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
 import javax.annotation.Resource;
+import javax.servlet.http.HttpServletRequest;
 import javax.validation.constraints.Max;
 import javax.validation.constraints.Min;
 import java.util.List;
@@ -40,6 +43,17 @@ public class ExperienceController {
         return Result.success(experienceService.list(company, position, page, size));
     }
 
+    @GetMapping("/manage/list")
+    @Operation(summary = "维护者面经列表", description = "含草稿与已下架，仅资料维护者可用")
+    @RequireRole(UserRole.MAINTAINER)
+    public Result<Object> manageList(
+            @Parameter(description = "公司名（可选）") @RequestParam(required = false) String company,
+            @Parameter(description = "状态（可选）：PUBLISHED / UNPUBLISHED / DRAFT") @RequestParam(required = false) String status,
+            @Parameter(description = "页码") @RequestParam(defaultValue = "1") @Min(1) int page,
+            @Parameter(description = "每页大小") @RequestParam(defaultValue = "10") @Min(1) @Max(100) int size) {
+        return Result.success(experienceService.manageList(company, status, page, size));
+    }
+
     @GetMapping("/{id}")
     @Operation(summary = "面经详情", description = "查看面经全文，浏览数自动 +1")
     public Result<InterviewExperience> getDetail(
@@ -48,11 +62,26 @@ public class ExperienceController {
     }
 
     @PostMapping
-    @Operation(summary = "录入面经", description = "添加一篇面经（需登录）")
+    @Operation(summary = "录入面经", description = "添加一篇面经（仅资料维护者）")
     @RateLimit(key = "experience_create", count = 5, time = 1, message = "录入频率过高，请稍后再试")
-    public Result<Void> create(@Validated @RequestBody InterviewExperience experience) {
+    @RequireRole(UserRole.MAINTAINER)
+    public Result<Void> create(HttpServletRequest request,
+                               @Validated @RequestBody InterviewExperience experience) {
+        Long userId = (Long) request.getAttribute("userId");
+        experience.setCreatedBy(userId);
+        experience.setStatus("PUBLISHED");
         experienceService.create(experience);
         return Result.success("面经录入成功", null);
+    }
+
+    @PutMapping("/{id}/status")
+    @Operation(summary = "发布/下架面经", description = "只改状态，不物理删除；历史记录仍可回看（仅资料维护者）")
+    @RequireRole(UserRole.MAINTAINER)
+    public Result<Void> updateStatus(
+            @Parameter(description = "面经ID") @PathVariable Long id,
+            @Parameter(description = "PUBLISHED 或 UNPUBLISHED") @RequestParam String status) {
+        experienceService.updateStatus(id, status);
+        return Result.success("状态已更新", null);
     }
 
     @GetMapping("/search")

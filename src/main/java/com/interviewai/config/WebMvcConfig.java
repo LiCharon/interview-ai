@@ -2,6 +2,7 @@ package com.interviewai.config;
 
 import com.interviewai.interceptor.JwtInterceptor;
 import com.interviewai.interceptor.RateLimitInterceptor;
+import com.interviewai.interceptor.RoleInterceptor;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
@@ -22,6 +23,9 @@ public class WebMvcConfig implements WebMvcConfigurer {
 
     @Resource
     private RateLimitInterceptor rateLimitInterceptor;
+
+    @Resource
+    private RoleInterceptor roleInterceptor;
 
     /**
      * 跨域配置（开发阶段允许所有来源，生产需收紧）
@@ -58,7 +62,11 @@ public class WebMvcConfig implements WebMvcConfigurer {
                         "/error"
                 );
 
-        // 第2层：接口限流（已登录用户用 userId，未登录用户用 IP 降级）
+        // 第2层：角色校验（只拦 @RequireRole 标注的接口；角色取自 JWT，不查库）
+        registry.addInterceptor(roleInterceptor)
+                .addPathPatterns("/api/**");
+
+        // 第3层：接口限流（已登录用户用 userId，未登录用户用 IP 降级）
         registry.addInterceptor(rateLimitInterceptor)
                 .addPathPatterns("/api/**")
                 .excludePathPatterns(

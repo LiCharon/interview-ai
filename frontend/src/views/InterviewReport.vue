@@ -12,7 +12,7 @@
 
       <div class="stats-row">
         <div class="stat-card">
-          <div class="stat-value" :class="scoreClass(detail.totalScore)">{{ detail.totalScore || '-' }}</div>
+          <div class="stat-value" :class="scoreClass(detail.avgScore)">{{ detail.avgScore || '-' }}</div>
           <div class="stat-label">平均分</div>
         </div>
         <div class="stat-card">
@@ -24,7 +24,7 @@
           <div class="stat-label">已答</div>
         </div>
         <div class="stat-card">
-          <div class="stat-value" :class="scoreClass(detail.totalScore)">{{ levelText }}</div>
+          <div class="stat-value" :class="scoreClass(detail.avgScore)">{{ levelText }}</div>
           <div class="stat-label">评级</div>
         </div>
       </div>
@@ -118,7 +118,7 @@ const labelMap = {
 }
 
 const levelText = computed(() => {
-  const s = detail.value.totalScore
+  const s = detail.value.avgScore
   if (!s) return '-'
   if (s >= 85) return '优秀'
   if (s >= 70) return '良好'
