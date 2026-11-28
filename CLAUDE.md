@@ -1,6 +1,6 @@
 # CLAUDE.md — InterviewAI（AI 面试模拟系统）
 
-> 本文件是项目 **AI 协作宪法**：硬规则，违反即告警。体系化细节一律引用文档，不重复。
+> 通用协作规则以当前 AGENTS.md 为准。本文件仅补充 InterviewAI 的技术约定、运行入口和验证方式。本文件与 docs/ 均由本地维护。
 > 文档总地图：`docs/_INDEX.md`（职责矩阵，哪类信息去哪找）。流程规范：`docs/specs/AI_CODING_SPEC.md`（完整开发流程/闸门/Git 纪律，权威）。
 > 核心引用：`docs/devdocs/立项文档.md`（项目是什么/验收标准）→ `docs/devdocs/功能大纲.md`（功能清单/整改批次）→ `docs/devdocs/实施文档.md`（当批任务卡）→ `docs/journal/STATUS.md`（当前状态快照）→ `README.md`（运行/API/设计亮点）。
 
@@ -17,7 +17,7 @@
 - 后端：`mvn spring-boot:run`（dev profile 连 dev 库）；凭据在 `src/main/resources/application-dev.yml`（gitignored，含密钥）或 IDEA 运行配置 envs（InterviewAiApplication）
 - 前端：`cd frontend && npm install && npm run dev` → http://localhost:3000
 - DB 迁移：按 README「本地运行」执行 `sql/schema.sql + V2~V13`（V12/V13 幂等，Windows mysql 需 `--default-character-set=utf8mb4`）
-- 离线评测：删 `AgentInterviewEvalTest` 的 @Disabled → `mvn test -Dtest=AgentInterviewEvalTest`（~1.5h，需 dev 库 + 真 API），跑完恢复注解
+- 离线评测：按本地实施方案执行。需要真实模型 API 时先确认使用范围和成本。
 
 ## 技术栈（禁止偏离）
 
@@ -62,10 +62,10 @@ Result<T> { code, message, data }
 - **Markdown 渲染一律走 `utils/markdown.js` 的 `renderMarkdown()`（marked + DOMPurify 消毒），禁止裸 `v-html`**
 - 页面强制覆盖 5 状态：正常/空数据/加载中/请求错误/操作成功反馈
 
-## 当前状态（2026-08-31）
+## 当前开发入口
 
-- 现状快照权威在 `docs/journal/STATUS.md`（进度/已知坑/下一步），此处只留一句：整改批次 A/B/C 已完成、D/E/F/G 待做，文档治理完成
-- 文档地图：`docs/_INDEX.md`（职责矩阵）
+- 课设开发使用 course/javaee 分支，计划见本地 docs/plans/JavaEE课设改造计划.md。
+- 需要核对当前能力时，以受影响入口的代码和实际运行结果为准。状态快照见 docs/journal/STATUS.md。
 
 ## 禁止修改文件（改前必须问用户）
 
@@ -74,7 +74,7 @@ Result<T> { code, message, data }
 - `src/main/resources/application*.yml`（含 gitignored 的 application-dev.yml）
 - `.env.example` / `pom.xml` / `frontend/package.json` / `.github/workflows/*`
 
-## 测试与验证命令（每次改完必跑）
+## 测试与验证命令（按改动风险选用）
 
 - 后端：`mvn test`（全量）；快速定位：`mvn test -Dtest=KnowledgeServiceImplTest`（只跑目标类）
 - 前端：`npm run build`（构建无报错即过；无前端测试基建）
@@ -97,7 +97,7 @@ refactor: 重构
 docs: 文档
 chore: 构建/配置
 ```
-- 每个能跑的功能点立即 commit，不攒批；一个 commit 只做一件事
+- 按已授权的提交范围操作。一次提交只做一件事，推送按 AGENTS.md 的授权规则执行。
 - 禁止 `git push --force` / `reset --hard`
 
 ## 禁止事项
@@ -125,3 +125,10 @@ chore: 构建/配置
 - **Agent 探索深度标注**：Explore agent 默认 `medium`，除非明确要求才用 `very thorough`
 - **Workflow 门槛**：单文件小改动不用 Workflow；多文件并行探索才考虑
 - **上下文回收**：排查类对话，定位根因后直接动手，不复述完整推理链
+
+## 文档同步
+
+- 功能、页面入口、接口、配置、建库或验证方式发生变化时，同步核对 README。公开说明以代码与运行证据为准。
+- README 中的运行说明对只克隆 Git 仓库的组员也应可用。内部计划、过程记录和 AI 协作指引留在本地。
+- 开工前按 AGENTS.md 核对需求来源、改动范围和验收人。验收从实际入口开始，区分实测结果、静态核对与待验证内容。同一排查思路最多尝试两轮。
+

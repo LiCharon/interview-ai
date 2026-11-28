@@ -8,7 +8,7 @@
 docs/
 ├── _INDEX.md        ← 本文件：地图 + 职责矩阵
 ├── specs/           ← 流程规范（AI_CODING_SPEC.md，权威）
-├── devdocs/         ← 项目自述四件套（立项/功能大纲/实施/整改日志）
+├── devdocs/         ← 项目自述五件套（立项/功能大纲/实施/整改日志/设计决策）
 ├── journal/         ← 开发日志 DEV_JOURNAL.md + 状态快照 STATUS.md
 ├── plans/           ← 里程碑计划（暂空，有 M 计划时入此）
 └── archive/         ← 过期归档（2026-08-10 审计报告——D/E/F/G 批依据，做完前是活文档）
@@ -33,6 +33,7 @@ CLAUDE.md（宪法）→ `_INDEX`（地图）→ `devdocs/立项文档`（为什
 | 功能清单与批次进度 | `docs/devdocs/功能大纲.md` | 功能总账 |
 | 当批任务卡 | `docs/devdocs/实施文档.md` | 每批开工先读 |
 | 整改/优化过程记录 | `docs/devdocs/整改日志.md` | 半复盘性质 |
+| 技术设计取舍/选型论证 | `docs/devdocs/设计决策.md` | ADR 风格（背景/选项/结论），README 设计亮点只写结论、论证看这里 |
 | 当前状态/已知坑/下一步 | `docs/journal/STATUS.md` | 每次收尾同步 |
 | 做了什么/坑/量化 | `docs/journal/DEV_JOURNAL.md` | 追加式，不删改 |
 | 运行方式/API/设计亮点 | `README.md` | 面向使用者 |
