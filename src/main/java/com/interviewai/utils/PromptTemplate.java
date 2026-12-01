@@ -1,5 +1,6 @@
 package com.interviewai.utils;
 
+import cn.hutool.json.JSONObject;
 import com.interviewai.common.ScoreProfile;
 
 import java.util.List;
@@ -48,6 +49,16 @@ public class PromptTemplate {
                                                   int questionCount, List<String> focusAreas,
                                                   String jdContent, String resumeContent,
                                                   String positionCode, String bankDigest) {
+        return buildQuestionUserPrompt(position, company, difficulty, jobType,
+                questionCount, focusAreas, jdContent, resumeContent, positionCode, bankDigest, null);
+    }
+
+    public static String buildQuestionUserPrompt(String position, String company,
+                                                  String difficulty, String jobType,
+                                                  int questionCount, List<String> focusAreas,
+                                                  String jdContent, String resumeContent,
+                                                  String positionCode, String bankDigest,
+                                                  String practiceTopic) {
         StringBuilder sb = new StringBuilder();
         sb.append("请根据以下信息，生成").append(questionCount).append("道个性化面试题。\n\n");
 
@@ -60,6 +71,10 @@ public class PromptTemplate {
 
         if (focusAreas != null && !focusAreas.isEmpty()) {
             sb.append("【侧重方向】").append(String.join("、", focusAreas)).append("\n");
+        }
+
+        if (practiceTopic != null) {
+            sb.append("【专项训练主题】").append(new JSONObject().set("topic", practiceTopic)).append("\n");
         }
 
         sb.append("\n【岗位JD】\n").append(jdContent).append("\n\n");
@@ -80,8 +95,14 @@ public class PromptTemplate {
         sb.append("6. 每道题给出一个知识点标签（knowledgePoint），用于匹配公共题库资料\n");
         sb.append("7. 题型分布建议：RESUME_DEEP_DIVE(深挖简历) / JD_GAP(JD缺口) / TECH_BASIC(技术基础) / PROJECT(项目经验) / BEHAVIOR(行为面试)\n");
         if (positionCode != null && !positionCode.isEmpty()) {
-            sb.append("8. 必须覆盖四类题：TECH_BASIC(基础知识)、PROJECT 或 RESUME_DEEP_DIVE(项目深挖)、SCENARIO(岗位场景)、BEHAVIOR(行为)；")
+            String coverage = questionCount >= 4 ? "必须覆盖四类题" : "从下列题型选取三种，且每题题型不同";
+            sb.append("8. ").append(coverage)
+                    .append("：TECH_BASIC(基础知识)、PROJECT 或 RESUME_DEEP_DIVE(项目深挖)、SCENARIO(岗位场景)、BEHAVIOR(行为)；")
                     .append("其中 SCENARIO 不少于 1 题，场景题要写明目标与约束\n");
+        }
+        if (practiceTopic != null) {
+            sb.append("- 在维持岗位、难度和题型要求的前提下，围绕专项主题至少出 1 道明确考察该知识点的题；")
+                    .append("主题与岗位无关时保持岗位要求。\n");
         }
         sb.append("\n");
 

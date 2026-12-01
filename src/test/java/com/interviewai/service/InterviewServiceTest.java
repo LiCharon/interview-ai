@@ -2,15 +2,18 @@ package com.interviewai.service;
 
 import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
+import cn.hutool.json.JSONUtil;
 import com.interviewai.common.BusinessException;
 import com.interviewai.dto.request.InterviewStartRequest;
 import com.interviewai.dto.response.InterviewStartResponse;
 import com.interviewai.entity.InterviewQuestion;
 import com.interviewai.entity.InterviewRecord;
+import com.interviewai.entity.QuestionBank;
 import com.interviewai.mapper.InterviewQuestionMapper;
 import com.interviewai.mapper.InterviewRecordMapper;
 import com.interviewai.mapper.QuestionBankMapper;
 import com.interviewai.service.impl.InterviewServiceImpl;
+import com.interviewai.vo.InterviewDetailVO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -58,6 +61,94 @@ class InterviewServiceTest {
     private static final Long OTHER_USER_ID = 999L;
     private static final Long RECORD_ID = 100L;
     private static final Long QUESTION_ID = 200L;
+
+    @Test
+    void focusedPracticePassesTopicToQuestionGenerationAndPersistsIt() {
+        when(transactionTemplate.execute(any())).thenAnswer(inv -> {
+            TransactionCallback<Object> callback = inv.getArgument(0);
+            return callback.doInTransaction(null);
+        });
+        JSONArray questions = new JSONArray().put(new JSONObject()
+                .set("question", "怎样保证缓存一致性？").set("type", "SCENARIO")
+                .set("expectedPoints", new JSONArray().put("更新顺序")));
+        when(aiService.generateQuestions(eq("Java"), isNull(), eq("MEDIUM"), eq("DAILY_INTERN"), eq(5),
+                isNull(), eq("JD"), eq("简历"), eq("JAVA_BACKEND"), isNull(), eq("缓存一致性")))
+                .thenReturn(questions);
+        InterviewStartRequest request = new InterviewStartRequest();
+        request.setPosition("Java");
+        request.setPositionCode("JAVA_BACKEND");
+        request.setDifficulty("MEDIUM");
+        request.setJobType("DAILY_INTERN");
+        request.setQuestionCount(5);
+        request.setJdContent("JD");
+        request.setResumeContent("简历");
+        request.setPracticeTopic(" 缓存一致性 ");
+
+        interviewService.startInterview(USER_ID, request);
+
+        ArgumentCaptor<InterviewRecord> persisted = ArgumentCaptor.forClass(InterviewRecord.class);
+        verify(recordMapper).updateById(persisted.capture());
+        assertThat(persisted.getValue().getExamProfileSnapshot()).contains("\"practiceTopic\":\"缓存一致性\"");
+    }
+
+    @Test
+    void reportOnlyDisplaysStoredDimensionScoresAndKeepsDecimalPrecision() {
+        InterviewRecord record = new InterviewRecord();
+        record.setId(RECORD_ID);
+        record.setUserId(USER_ID);
+        record.setMode("PIPELINE");
+        record.setExamProfileSnapshot("{\"practiceTopic\":\"缓存一致性\"}");
+        InterviewQuestion scenario = new InterviewQuestion();
+        scenario.setScoreProfile("JAVA_BACKEND:SCENARIO");
+        scenario.setScoreBreakdown("{\"decomposition\":23.5,\"tradeoff\":0,\"referenceBasis\":\"资料1\"}");
+        InterviewQuestion legacy = new InterviewQuestion();
+        legacy.setScoreBreakdown("{\"correctness\":12,\"expression\":\"未保存\"}");
+        when(recordMapper.selectById(RECORD_ID)).thenReturn(record);
+        when(questionMapper.selectList(any())).thenReturn(List.of(scenario, legacy));
+
+        InterviewDetailVO detail = interviewService.getInterviewDetail(USER_ID, RECORD_ID);
+        assertThat(detail.getMode()).isEqualTo("PIPELINE");
+        assertThat(detail.getPracticeTopic()).isEqualTo("缓存一致性");
+        InterviewDetailVO.QuestionDetailVO question = detail.getQuestions().get(0);
+        assertThat(question.getReferenceBasis()).isEqualTo("资料1");
+        assertThat(question.getScoreProfile()).isEqualTo("JAVA_BACKEND:SCENARIO");
+        assertThat(question.getDimensions()).extracting(InterviewDetailVO.ReportDimensionScore::getKey)
+                .containsExactly("decomposition", "tradeoff");
+        assertThat(question.getDimensions()).extracting(InterviewDetailVO.ReportDimensionScore::getScore)
+                .containsExactly(new BigDecimal("23.5"), BigDecimal.ZERO);
+        assertThat(detail.getQuestions().get(1).getDimensions())
+                .extracting(InterviewDetailVO.ReportDimensionScore::getKey).containsExactly("correctness");
+    }
+
+    @Test
+    void savesExactlyThePublicReferenceUsedForScoringInTheReport() {
+        InterviewRecord record = new InterviewRecord();
+        record.setId(RECORD_ID);
+        record.setUserId(USER_ID);
+        record.setStatus("IN_PROGRESS");
+        InterviewQuestion question = new InterviewQuestion();
+        question.setId(QUESTION_ID);
+        question.setRecordId(RECORD_ID);
+        question.setBankId(8L);
+        question.setQuestion("怎样防止请求重复执行？");
+        QuestionBank bank = new QuestionBank();
+        bank.setStatus("PUBLISHED");
+        bank.setReferenceMaterial("使用唯一约束防止副作用重复发生。");
+        String reference = "资料1：使用唯一约束防止副作用重复发生。";
+
+        when(recordMapper.selectById(RECORD_ID)).thenReturn(record);
+        when(questionMapper.selectById(QUESTION_ID)).thenReturn(question);
+        when(questionBankMapper.selectById(8L)).thenReturn(bank);
+        when(aiService.scoreAnswer(question.getQuestion(), null, "使用幂等键", null, reference))
+                .thenReturn(new JSONObject().set("totalScore", 81).set("referenceBasis", "资料1"));
+        when(questionMapper.selectList(any())).thenReturn(List.of(question));
+
+        interviewService.submitAnswer(USER_ID, RECORD_ID, QUESTION_ID, "使用幂等键");
+
+        assertThat(JSONUtil.parseObj(question.getScoreBreakdown()).getStr("referenceDigest")).isEqualTo(reference);
+        assertThat(interviewService.getInterviewDetail(USER_ID, RECORD_ID).getQuestions().get(0).getReferenceDigest())
+                .isEqualTo(reference);
+    }
 
     // ==================== 答题状态机 ====================
 
@@ -268,7 +359,7 @@ class InterviewServiceTest {
             aiQuestions.add(q2);
 
             when(aiService.generateQuestions(anyString(), anyString(), anyString(),
-                    anyString(), anyInt(), any(), anyString(), anyString(), any(), any()))
+                    anyString(), anyInt(), any(), anyString(), anyString(), any(), any(), isNull()))
                     .thenReturn(aiQuestions);
 
             InterviewStartRequest request = new InterviewStartRequest();

@@ -1,10 +1,14 @@
 package com.interviewai.service.impl;
 
+import com.interviewai.common.BusinessException;
+import com.interviewai.common.JdSource;
 import com.interviewai.dto.request.InterviewStartRequest;
 import com.interviewai.entity.InterviewRecord;
+import com.interviewai.entity.JobPosition;
 import com.interviewai.mapper.InterviewQuestionMapper;
 import com.interviewai.mapper.InterviewRecordMapper;
 import com.interviewai.service.AiService;
+import com.interviewai.service.CatalogService;
 import com.interviewai.utils.DeepSeekClient;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -29,6 +33,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -49,6 +54,9 @@ class AgentInterviewServiceTxBoundaryTest {
     private DeepSeekClient deepSeekClient;
     @Mock
     private AiService aiService;
+
+    @Mock
+    private CatalogService catalogService;
 
     @InjectMocks
     private AgentInterviewServiceImpl service;
@@ -97,6 +105,22 @@ class AgentInterviewServiceTxBoundaryTest {
 
         // 失败后必须触发 recoverZombieState（CAS 条件更新 EVALUATING → AWAITING_ANSWER）
         verify(recordMapper, atLeastOnce()).update(nullable(InterviewRecord.class), any());
+    }
+
+    @Test
+    @DisplayName("目录岗位的 Agent 面试拒绝未确认的生成 JD")
+    void startWithUnconfirmedGeneratedJdFailsBeforeCallingAi() {
+        JobPosition position = new JobPosition();
+        position.setCode("JAVA_BACKEND");
+        position.setName("Java 后端");
+        when(catalogService.requireEnabledPosition("JAVA_BACKEND")).thenReturn(position);
+        InterviewStartRequest request = new InterviewStartRequest();
+        request.setPositionCode("JAVA_BACKEND");
+        request.setJdContent(JdSource.MARK + "岗位要求");
+
+        assertThrows(BusinessException.class, () -> service.startAgentInterview(1L, request));
+
+        verifyNoInteractions(deepSeekClient, recordMapper, questionMapper);
     }
 
     private void assertNoTransactional(Method method) {

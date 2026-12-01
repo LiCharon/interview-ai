@@ -4,7 +4,6 @@ import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.interviewai.entity.InterviewQuestion;
 import com.interviewai.entity.InterviewRecord;
 import com.interviewai.mapper.InterviewQuestionMapper;
 import com.interviewai.mapper.InterviewRecordMapper;
@@ -26,6 +25,7 @@ import java.util.stream.Collectors;
 @Slf4j
 @Service
 public class DashboardServiceImpl implements DashboardService {
+    private static final int GROWTH_POINT_LIMIT = 10;
 
     @Resource
     private InterviewRecordMapper recordMapper;
@@ -90,6 +90,7 @@ public class DashboardServiceImpl implements DashboardService {
                     m.put("id", r.getId());
                     m.put("position", r.getPosition());
                     m.put("company", r.getCompany());
+                    m.put("mode", r.getMode());
                     m.put("avgScore", r.getAvgScore());
                     m.put("status", r.getStatus());
                     m.put("startedAt", r.getStartedAt());
@@ -106,11 +107,59 @@ public class DashboardServiceImpl implements DashboardService {
         result.put("inProgressCount", inProgressCount);
         result.put("scoreDistribution", scoreDistribution);
         result.put("trend", trend);
+        result.put("positionGrowth", buildPositionGrowth(userId, completedRecords));
         result.put("weakTopics", weakTopics);
         result.put("recentInterviews", recentInterviews);
 
         log.info("仪表盘数据查询完成: userId={}, totalInterviews={}, avgScore={}", userId, totalInterviews, avgScore);
         return result;
+    }
+
+    private List<Map<String, Object>> buildPositionGrowth(Long userId, List<InterviewRecord> completedRecords) {
+        List<InterviewRecord> candidates = completedRecords.stream()
+                .filter(r -> r.getPositionCode() != null && !r.getPositionCode().isBlank())
+                .filter(r -> r.getAvgScore() != null && r.getFinishedAt() != null)
+                .sorted(Comparator.comparing(InterviewRecord::getFinishedAt)
+                        .thenComparing(InterviewRecord::getId).reversed())
+                .collect(Collectors.toList());
+        if (candidates.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        Set<Long> scoredIds = new HashSet<>(questionMapper.selectScoredInterviewIds(userId));
+        Map<List<String>, List<InterviewRecord>> groups = new LinkedHashMap<>();
+        for (InterviewRecord record : candidates) {
+            if (scoredIds.contains(record.getId())) {
+                String mode = record.getMode() == null ? "PIPELINE" : record.getMode();
+                List<String> key = Arrays.asList(record.getPositionCode(), mode, record.getDifficulty());
+                groups.computeIfAbsent(key, ignored -> new ArrayList<>()).add(record);
+            }
+        }
+
+        List<Map<String, Object>> growth = new ArrayList<>();
+        for (Map.Entry<List<String>, List<InterviewRecord>> entry : groups.entrySet()) {
+            List<String> key = entry.getKey();
+            List<InterviewRecord> records = entry.getValue();
+            List<Map<String, Object>> points = new ArrayList<>();
+            for (int index = Math.min(GROWTH_POINT_LIMIT, records.size()) - 1; index >= 0; index--) {
+                InterviewRecord record = records.get(index);
+                Map<String, Object> point = new LinkedHashMap<>();
+                point.put("recordId", record.getId());
+                point.put("finishedAt", record.getFinishedAt());
+                point.put("avgScore", record.getAvgScore());
+                points.add(point);
+            }
+
+            Map<String, Object> group = new LinkedHashMap<>();
+            group.put("positionCode", key.get(0));
+            group.put("position", records.get(0).getPosition());
+            group.put("mode", key.get(1));
+            group.put("difficulty", key.get(2));
+            group.put("sampleCount", records.size());
+            group.put("points", points);
+            growth.add(group);
+        }
+        return growth;
     }
 
     /**

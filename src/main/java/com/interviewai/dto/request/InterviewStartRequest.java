@@ -7,6 +7,7 @@ import javax.validation.constraints.Max;
 import javax.validation.constraints.Min;
 import javax.validation.constraints.NotBlank;
 import javax.validation.constraints.NotNull;
+import javax.validation.constraints.Size;
 import java.util.List;
 
 /**
@@ -46,6 +47,10 @@ public class InterviewStartRequest {
 
     @Schema(description = "侧重方向", example = "[\"java_basics\", \"mysql\", \"redis\"]")
     private List<String> focusAreas;
+
+    @Size(max = 80, message = "专项训练主题最多 80 字")
+    @Schema(description = "预生成题模式的可选专项训练主题", example = "缓存一致性")
+    private String practiceTopic;
 
     @Schema(description = "岗位JD原文；真实 JD 可选，缺失时由前端先生成训练用 JD 并确认", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
     private String jdContent;

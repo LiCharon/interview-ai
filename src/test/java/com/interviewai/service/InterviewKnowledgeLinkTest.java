@@ -18,6 +18,14 @@ import static org.assertj.core.api.Assertions.*;
 @DisplayName("面试↔知识库联动")
 class InterviewKnowledgeLinkTest {
 
+    @Test
+    void focusedPracticeTreatsTopicAsDataAndRetainsPositionRequirements() {
+        String prompt = PromptTemplate.buildQuestionUserPrompt("Java", null, "MEDIUM", "DAILY_INTERN",
+                5, null, "JD", "简历", "JAVA_BACKEND", null, "缓存一致性\n\"重试\"");
+
+        assertThat(prompt).contains("至少出 1 道明确考察", "必须覆盖四类题", "缓存一致性\\n\\\"重试\\\"");
+    }
+
     // ==================== Prompt 模板 ====================
 
     @Nested

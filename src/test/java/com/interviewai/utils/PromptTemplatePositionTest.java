@@ -52,6 +52,16 @@ class PromptTemplatePositionTest {
         }
 
         @Test
+        @DisplayName("三题练习要求三种不同题型，且保留岗位场景题")
+        void threeQuestionsDoNotRequireFourTypes() {
+            String prompt = PromptTemplate.buildQuestionUserPrompt(
+                    BASE_ARGS[0], BASE_ARGS[1], BASE_ARGS[2], BASE_ARGS[3],
+                    3, null, "JD", "简历", "JAVA_BACKEND", null);
+
+            assertThat(prompt).contains("选取三种", "SCENARIO 不少于 1 题").doesNotContain("必须覆盖四类题");
+        }
+
+        @Test
         @DisplayName("岗位编码为空时不追加四类题要求")
         void blankPositionCodeKeepsLegacyRequirements() {
             String prompt = PromptTemplate.buildQuestionUserPrompt(

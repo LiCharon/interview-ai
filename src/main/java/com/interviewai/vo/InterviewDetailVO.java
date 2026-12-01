@@ -26,6 +26,12 @@ public class InterviewDetailVO {
     @Schema(description = "岗位编码，旧记录为空")
     private String positionCode;
 
+    @Schema(description = "本场专项训练主题，普通练习为空")
+    private String practiceTopic;
+
+    @Schema(description = "面试模式 (PIPELINE/AGENT)")
+    private String mode;
+
     @Schema(description = "JD 来源 (REAL/GENERATED/LEGACY)")
     private String jdSource;
 
@@ -90,6 +96,18 @@ public class InterviewDetailVO {
         @Schema(description = "知识点")
         private String knowledgePoint;
 
+        @Schema(description = "出题时保存的评分档位")
+        private String scoreProfile;
+
+        @Schema(description = "模型评分时返回的参考依据")
+        private String referenceBasis;
+
+        @Schema(description = "该题评分时实际传入的公开资料摘要快照")
+        private String referenceDigest;
+
+        @Schema(description = "本题已保存的评分维度")
+        private List<ReportDimensionScore> dimensions;
+
         @Schema(description = "用户回答（null=未作答）")
         private String userAnswer;
 
@@ -107,5 +125,14 @@ public class InterviewDetailVO {
 
         @Schema(description = "完整追问链 (JSON数组)，含第2层及后续")
         private String followUps;
+    }
+
+    @Data
+    @Builder
+    public static class ReportDimensionScore {
+        private String key;
+        private String label;
+        private BigDecimal score;
+        private int max;
     }
 }

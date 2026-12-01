@@ -7,16 +7,19 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.interviewai.common.AgentState;
 import com.interviewai.common.BusinessException;
+import com.interviewai.common.JdSource;
 import com.interviewai.common.ResultCode;
 import com.interviewai.dto.request.InterviewStartRequest;
 import com.interviewai.dto.response.AgentChatResponse;
 import com.interviewai.dto.response.AgentChatResponse.ChatMessageVO;
 import com.interviewai.entity.InterviewQuestion;
 import com.interviewai.entity.InterviewRecord;
+import com.interviewai.entity.JobPosition;
 import com.interviewai.mapper.InterviewQuestionMapper;
 import com.interviewai.mapper.InterviewRecordMapper;
 import com.interviewai.service.AgentInterviewService;
 import com.interviewai.service.AiService;
+import com.interviewai.service.CatalogService;
 import com.interviewai.utils.DeepSeekClient;
 import com.interviewai.utils.PromptTemplate;
 import lombok.extern.slf4j.Slf4j;
@@ -76,6 +79,9 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
     @Resource
     private AiService aiService;
 
+    @Resource
+    private CatalogService catalogService;
+
     /** 编程式事务：只包"数据库写"阶段（毫秒级），AI 调用在事务外，避免长占连接池 */
     @Resource
     private TransactionTemplate transactionTemplate;
@@ -88,6 +94,18 @@ public class AgentInterviewServiceImpl implements AgentInterviewService {
         InterviewRecord record = new InterviewRecord();
         record.setUserId(userId);
         record.setPosition(request.getPosition());
+        if (request.getPositionCode() != null && !request.getPositionCode().isBlank()) {
+            JobPosition position = catalogService.requireEnabledPosition(request.getPositionCode());
+            String jd = request.getJdContent();
+            boolean generated = jd != null && jd.contains(JdSource.MARK);
+            if (jd == null || jd.isBlank() || (generated && !Boolean.TRUE.equals(request.getJdConfirmed()))) {
+                throw new BusinessException(ResultCode.GENERATED_JD_NOT_CONFIRMED,
+                        "请提供真实 JD，或确认训练用 JD 后再开始面试");
+            }
+            record.setPosition(position.getName());
+            record.setPositionCode(position.getCode());
+            record.setJdSource(generated ? JdSource.GENERATED : JdSource.REAL);
+        }
         record.setCompany(request.getCompany());
         record.setDifficulty(request.getDifficulty());
         record.setJobType(request.getJobType());
