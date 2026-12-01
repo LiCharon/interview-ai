@@ -1,42 +1,46 @@
 <template>
   <div class="create-page">
-    <NavBar />
     <div class="page-container">
-      <div class="page-header">
-        <h1>开始模拟面试</h1>
-        <p>填写岗位信息、JD 和简历，AI 将为你生成个性化面试题</p>
-      </div>
+      <header class="page-header">
+        <div><h1>准备面试</h1><p>选目标岗位，补充简历和岗位要求，再开始练习。</p></div>
+        <router-link class="studio-action" to="/interview/history">练习记录</router-link>
+      </header>
 
-      <el-form ref="formRef" :model="form" :rules="rules" label-width="100px" size="large">
+      <el-form class="create-form" ref="formRef" :model="form" :rules="rules" label-position="top" size="large">
+        <div class="create-sections">
         <!-- 基础配置 -->
-        <div class="card">
-          <h3 class="section-title">面试配置</h3>
-          <el-form-item label="面试模式" label-width="100px" style="margin-bottom:16px">
+        <section class="card" id="practice-settings">
+          <h2 class="section-title"><span class="step-icon"><el-icon><Operation /></el-icon></span> 面试设置</h2>
+          <p v-if="requestedPositionUnavailable" class="position-error">记录中的岗位当前不可选，请重新选择岗位。</p>
+          <div v-if="positionsFailed" class="position-error" role="alert">
+            岗位目录暂时无法加载 <el-button size="small" @click="loadPositions">重新加载</el-button>
+          </div>
+          <el-form-item label="面试模式">
             <el-radio-group v-model="form.mode">
-              <el-radio-button value="PIPELINE">🎯 固定流程</el-radio-button>
-              <el-radio-button value="AGENT">🤖 AI自主面试</el-radio-button>
+              <el-radio-button value="PIPELINE">固定流程</el-radio-button>
+              <el-radio-button value="AGENT">AI 自主面试</el-radio-button>
             </el-radio-group>
             <div v-if="form.mode === 'AGENT'" style="margin-top:8px;color:var(--color-text-secondary);font-size:13px">
               AI 面试官将自主把控面试节奏，根据你的回答动态调整难度，像真实面试一样自然对话
             </div>
           </el-form-item>
           <el-row :gutter="16">
-            <el-col :span="12">
+            <el-col :xs="24" :sm="12">
               <el-form-item label="目标岗位" prop="positionCode">
-                <el-select v-model="form.positionCode" placeholder="选择目标岗位" style="width:100%"
+                <el-select v-model="form.positionCode" placeholder="选择目标岗位" :loading="positionsLoading" style="width:100%"
                            @change="handlePositionChange">
                   <el-option v-for="p in positions" :key="p.code" :label="p.name" :value="p.code" />
                 </el-select>
               </el-form-item>
             </el-col>
-            <el-col :span="12">
+            <el-col :xs="24" :sm="12">
               <el-form-item label="目标公司" prop="company">
                 <el-input v-model="form.company" placeholder="如：字节跳动（选填）" />
               </el-form-item>
             </el-col>
           </el-row>
           <el-row :gutter="16">
-            <el-col :span="8">
+            <el-col :xs="24" :sm="8">
               <el-form-item label="难度" prop="difficulty">
                 <el-select v-model="form.difficulty" style="width:100%">
                   <el-option label="简单" value="EASY" />
@@ -45,8 +49,8 @@
                 </el-select>
               </el-form-item>
             </el-col>
-            <el-col :span="8">
-              <el-form-item label="实习类型" prop="jobType">
+            <el-col :xs="24" :sm="8">
+              <el-form-item label="求职类型" prop="jobType">
                 <el-select v-model="form.jobType" style="width:100%">
                   <el-option label="日常实习" value="DAILY_INTERN" />
                   <el-option label="转正实习" value="TRANSFER_INTERN" />
@@ -54,7 +58,7 @@
                 </el-select>
               </el-form-item>
             </el-col>
-            <el-col :span="8">
+            <el-col :xs="24" :sm="8">
               <el-form-item label="题目数量" prop="questionCount">
                 <el-input-number v-model="form.questionCount" :min="3" :max="10" style="width:100%" />
               </el-form-item>
@@ -77,47 +81,30 @@
               </el-option-group>
             </el-select>
           </el-form-item>
-        </div>
-
-        <!-- 岗位JD -->
-        <div class="card">
-          <h3 class="section-title">
-            岗位 JD（可选）
-            <el-button v-if="form.positionCode" size="small" type="primary" text :loading="jdLoading"
-                       @click="handleGenerateJd">
-              AI 生成训练用 JD
-            </el-button>
-          </h3>
-          <el-form-item prop="jdContent" label-width="0">
-            <el-input v-model="form.jdContent" type="textarea" :rows="6"
-                      placeholder="粘贴真实岗位 JD；没有真实 JD 时，点「AI 生成训练用 JD」"
-                      @input="handleJdInput" />
+          <el-form-item v-if="form.mode === 'PIPELINE'" label="专项练习主题（可选）">
+            <el-input v-model="form.practiceTopic" maxlength="80" show-word-limit
+              placeholder="如：请求幂等、异步状态同步" />
+            <span class="field-hint">填写后，固定流程会优先安排一道围绕这个主题的问题。</span>
           </el-form-item>
-          <el-alert v-if="jdGenerated" type="warning" :closable="false" show-icon
-                    title="这是训练用 JD，不是企业真实招聘信息"
-                    description="内容由 AI 依据岗位与简历生成，仅用于本次练习。确认后才会用它开始面试。" />
-          <el-checkbox v-if="jdGenerated" v-model="form.jdConfirmed" style="margin-top:8px">
-            我已确认这份训练用 JD
-          </el-checkbox>
-        </div>
+        </section>
 
         <!-- 简历 -->
-        <div class="card">
-          <h3 class="section-title">
-            我的简历
+        <section class="card" id="practice-resume">
+          <h2 class="section-title">
+            <span class="step-icon"><el-icon><Postcard /></el-icon></span> 我的简历
             <el-button v-if="form.resumeContent.trim()" size="small" type="warning"
                        :loading="resumeAnalyzing" @click="handleAnalyzeResume">
-              🤖 AI 分析简历
+              AI 分析简历
             </el-button>
-          </h3>
+          </h2>
           <el-tabs v-model="resumeTab">
             <el-tab-pane label="粘贴文本" name="text">
               <el-form-item prop="resumeContent" label-width="0">
-                <el-input v-model="form.resumeContent" type="textarea" :rows="8"
+                <el-input v-model="form.resumeContent" type="textarea" :rows="6"
                           placeholder="粘贴你的简历文本内容..." />
               </el-form-item>
             </el-tab-pane>
-            <el-tab-pane label="上传PDF文件" name="file">
+            <el-tab-pane label="上传 PDF 或 TXT" name="file">
               <el-upload :auto-upload="false" :limit="1" accept=".pdf,.txt"
                          :on-change="handleFileChange" :file-list="fileList"
                          :disabled="resumeUploading">
@@ -130,10 +117,33 @@
               </el-upload>
             </el-tab-pane>
           </el-tabs>
-        </div>
+        </section>
+
+        <!-- 岗位JD -->
+        <section class="card" id="practice-jd">
+          <h2 class="section-title">
+            <span class="step-icon"><el-icon><Document /></el-icon></span> 岗位 JD
+            <el-button v-if="form.positionCode" size="small" type="primary" text :loading="jdLoading"
+                       @click="handleGenerateJd">
+              AI 生成训练用 JD
+            </el-button>
+          </h2>
+          <p class="section-hint">有真实岗位描述可以粘贴，没有也可以生成训练用 JD。</p>
+          <el-form-item prop="jdContent" label-width="0">
+            <el-input v-model="form.jdContent" type="textarea" :rows="6"
+                      placeholder="粘贴真实岗位 JD；没有真实 JD 时，点「AI 生成训练用 JD」"
+                      @input="handleJdInput" />
+          </el-form-item>
+          <el-alert v-if="jdGenerated" type="warning" :closable="false" show-icon
+                    title="这是训练用 JD，不是企业真实招聘信息"
+                    description="内容由 AI 依据岗位与简历生成，仅用于本次练习。确认后才会用它开始面试。" />
+          <el-checkbox v-if="jdGenerated" v-model="form.jdConfirmed" style="margin-top:8px">
+            我已确认这份训练用 JD
+          </el-checkbox>
+        </section>
 
         <!-- 简历分析结果弹窗 -->
-        <el-dialog v-model="showResumeAnalysis" title="🤖 AI 简历分析" width="650px" top="5vh">
+        <el-dialog v-model="showResumeAnalysis" title="AI 简历分析" width="min(650px, calc(100vw - 28px))" top="5vh">
           <div v-if="resumeAnalysis" class="resume-analysis">
             <!-- 综合评分 -->
             <div class="analysis-score-row">
@@ -192,16 +202,20 @@
           </template>
         </el-dialog>
 
-        <!-- 提交 -->
-        <el-form-item label-width="0">
-          <el-button type="primary" size="large" :loading="submitting" @click="handleStart"
-                     style="width:200px">
-            {{ submitting ? 'AI 正在出题...' : '开始面试' }}
+        </div>
+        <aside class="card create-checklist" aria-label="准备清单">
+          <h2>这场练习</h2>
+          <ul>
+            <li><a href="#practice-settings">目标岗位</a><span>{{ form.position || '待选择' }}</span></li>
+            <li><a href="#practice-resume">简历</a><span>{{ form.resumeContent.trim() ? '已填写' : '待填写' }}</span></li>
+            <li><a href="#practice-jd">岗位 JD</a><span>{{ form.jdContent.trim() ? (jdGenerated && !form.jdConfirmed ? '待确认' : '已填写') : '待准备' }}</span></li>
+          </ul>
+          <el-button class="start-practice" type="primary" size="large" :loading="submitting"
+            :disabled="positionsLoading || positionsFailed" @click="handleStart">
+            {{ submitting ? '正在准备面试' : '开始面试' }}
           </el-button>
-          <span v-if="submitting" style="margin-left:12px;color:var(--color-text-secondary)">
-            正在分析你的JD和简历，生成个性化题目，预计需要15-30秒...
-          </span>
-        </el-form-item>
+          <p v-if="submitting" class="field-hint" role="status">AI 正在根据简历和 JD 准备问题。</p>
+        </aside>
       </el-form>
     </div>
   </div>
@@ -209,12 +223,12 @@
 
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import NavBar from '../components/NavBar.vue'
 import { startInterview, generateJd, uploadResume, analyzeResume, startAgentInterview, getPositions } from '../api/interview'
 
 const router = useRouter()
+const route = useRoute()
 const formRef = ref(null)
 const submitting = ref(false)
 const jdLoading = ref(false)
@@ -227,6 +241,9 @@ const showResumeAnalysis = ref(false)
 const resumeAnalysis = ref(null)
 // 岗位字典与 JD 生成状态
 const positions = ref([])
+const positionsLoading = ref(true)
+const positionsFailed = ref(false)
+const requestedPositionUnavailable = ref(false)
 const jdGenerated = ref(false)
 
 const form = reactive({
@@ -238,6 +255,7 @@ const form = reactive({
   jobType: 'DAILY_INTERN',
   questionCount: 5,
   focusAreas: ['项目经验深挖', '计算机基础', '数据库'],
+  practiceTopic: typeof route.query.practiceTopic === 'string' ? route.query.practiceTopic.slice(0, 80) : '',
   jdContent: '',
   jdConfirmed: false,
   resumeContent: ''
@@ -253,31 +271,39 @@ const rules = {
   ]
 }
 
-onMounted(async () => {
+onMounted(loadPositions)
+
+async function loadPositions() {
+  positionsLoading.value = true
+  positionsFailed.value = false
   try {
     const res = await getPositions()
     positions.value = res.data || []
-    // 只有一个岗位可选时直接选中，减少一步操作
-    if (positions.value.length === 1) {
-      form.positionCode = positions.value[0].code
-      form.position = positions.value[0].name
+    const requested = positions.value.find(position => position.code === route.query.positionCode)
+    requestedPositionUnavailable.value = Boolean(route.query.positionCode && !requested)
+    const selected = requested || (!route.query.positionCode && positions.value.length === 1 ? positions.value[0] : null)
+    if (requestedPositionUnavailable.value) form.practiceTopic = ''
+    if (selected) {
+      form.positionCode = selected.code
+      handlePositionChange(selected.code)
     }
   } catch {
-    // 拦截器已提示，页面仍可手动填写
+    positionsFailed.value = true
+  } finally {
+    positionsLoading.value = false
   }
-})
+}
 
 function handlePositionChange(code) {
   const target = positions.value.find(p => p.code === code)
   form.position = target ? target.name : ''
+  if (target) requestedPositionUnavailable.value = false
 }
 
 function handleJdInput(value) {
   // 学生粘贴真实 JD 后，生成标识与确认状态都应失效
   jdGenerated.value = (value || '').includes('【训练用JD')
-  if (!jdGenerated.value) {
-    form.jdConfirmed = false
-  }
+  form.jdConfirmed = false
 }
 
 async function handleAnalyzeResume() {
@@ -321,7 +347,6 @@ async function handleFileChange(file) {
   } catch {
     // axios 拦截器已展示后端错误信息，这里只做清理
     fileList.value = []
-    form.resumeContent = ''
   } finally {
     resumeUploading.value = false
   }
@@ -340,6 +365,8 @@ async function handleGenerateJd() {
     jdGenerated.value = true
     form.jdConfirmed = false
     ElMessage.success('已生成训练用 JD，请检查并确认')
+  } catch {
+    // 请求层会提示失败，现有 JD 保留供编辑。
   } finally {
     jdLoading.value = false
   }
@@ -356,12 +383,12 @@ async function handleStart() {
   submitting.value = true
   try {
     if (form.mode === 'AGENT') {
-      const res = await startAgentInterview({ ...form })
+      const res = await startAgentInterview({ ...form, practiceTopic: undefined })
       ElMessage.success('AI 面试官已就绪')
       sessionStorage.setItem(`agent_init_${res.data.recordId}`, JSON.stringify(res.data))
       router.push(`/interview/agent/${res.data.recordId}`)
     } else {
-      const res = await startInterview({ ...form })
+      const res = await startInterview({ ...form, practiceTopic: form.practiceTopic.trim() || undefined })
       ElMessage.success(`AI 已生成 ${res.data.questions.length} 道面试题`)
       router.push(`/interview/${res.data.recordId}`)
     }
@@ -374,17 +401,33 @@ async function handleStart() {
 </script>
 
 <style scoped>
-.create-page {
-  min-height: 100vh;
-  background: var(--color-bg);
-}
+.create-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, .34fr); align-items: start; gap: 17px; }
+.create-sections { min-width: 0; }
+.create-sections .card { scroll-margin-top: 12px; }
 .section-title {
-  font-size: var(--text-base);
-  font-weight: 600;
-  margin-bottom: var(--space-md);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-sm);
+  gap: 9px;
+  margin-bottom: 13px;
+  font-size: 17px;
+  font-weight: 720;
+}
+.section-title > .el-button { margin-inline-start: auto; }
+.step-icon { display: grid; width: 33px; height: 33px; place-items: center; border-radius: 9px; color: var(--color-primary); background: var(--color-primary-light); }
+.section-hint { margin-bottom: 10px; color: var(--color-text-secondary); }
+.field-hint { font-size: 13px; line-height: 1.5; color: var(--color-text-secondary); }
+.position-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; color: var(--color-danger); }
+.create-checklist { position: sticky; top: 20px; }
+.create-checklist h2 { font-size: 17px; }
+.create-checklist ul { margin: 12px 0 16px; list-style: none; }
+.create-checklist li { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--color-border); padding: 9px 0; }
+.create-checklist li a { text-decoration: none; }
+.create-checklist li span { color: var(--color-text-secondary); text-align: right; }
+.start-practice { width: 100%; }
+@media (max-width: 1040px) and (min-width: 776px), (max-width: 680px) {
+  .create-form { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .create-checklist { position: static; }
 }
 
 /* 简历分析 */

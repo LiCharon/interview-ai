@@ -1,130 +1,99 @@
 <template>
-  <el-header class="navbar">
-    <div class="navbar-left">
-      <router-link to="/" class="logo">
-        <el-icon :size="22"><Monitor /></el-icon>
-        <span class="logo-text">AI面试模拟</span>
+  <div class="studio-shell" @keydown.esc="menuOpen = false">
+    <aside class="studio-sidebar" :class="{ 'is-open': menuOpen }" aria-label="工作台导航">
+      <router-link to="/" class="studio-brand" @click="menuOpen = false">
+        <span class="studio-brand-mark"><el-icon><Microphone /></el-icon></span>
+        <span>Interview<span>AI</span><small>面试练习室</small></span>
       </router-link>
-    </div>
-    <div class="navbar-center">
-      <el-menu mode="horizontal" :default-active="activeMenu" router :ellipsis="false">
-        <el-menu-item index="/">
-          <el-icon><HomeFilled /></el-icon>首页
-        </el-menu-item>
-        <el-menu-item index="/interview/create">
-          <el-icon><Edit /></el-icon>开始面试
-        </el-menu-item>
-        <el-menu-item index="/interview/history">
-          <el-icon><Clock /></el-icon>面试历史
-        </el-menu-item>
-        <el-menu-item index="/experience">
-          <el-icon><Collection /></el-icon>面经库
-        </el-menu-item>
-        <el-menu-item index="/knowledge">
-          <el-icon><Notebook /></el-icon>知识库
-        </el-menu-item>
-        <el-menu-item v-if="isMaintainer" index="/bank/manage">
-          <el-icon><Setting /></el-icon>题库维护
-        </el-menu-item>
-        <el-menu-item v-if="isMaintainer" index="/content/manage">
-          <el-icon><Document /></el-icon>公共资料维护
-        </el-menu-item>
-      </el-menu>
-    </div>
-    <div class="navbar-right">
-      <el-dropdown trigger="click">
-        <span class="user-info">
-          <el-avatar :size="32" icon="UserFilled" />
-          <span class="username">{{ username }}</span>
+
+      <nav class="studio-nav">
+        <section v-for="group in menuGroups" :key="group.label" :aria-label="group.label">
+          <p>{{ group.label }}</p>
+          <router-link v-for="item in group.items" :key="item.to" :to="item.to"
+            :class="{ 'studio-active': isActive(item.to) }" @click="menuOpen = false">
+            <el-icon><component :is="item.icon" /></el-icon><span>{{ item.text }}</span>
+          </router-link>
+        </section>
+      </nav>
+
+      <el-dropdown class="studio-account" trigger="click" placement="top-start">
+        <button class="studio-account-button" type="button" aria-label="账户菜单">
+          <span class="studio-avatar">{{ username.slice(0, 1).toUpperCase() }}</span>
+          <span class="studio-account-name">{{ username }}</span>
           <el-icon><ArrowDown /></el-icon>
-        </span>
+        </button>
         <template #dropdown>
           <el-dropdown-menu>
-            <el-dropdown-item @click="$router.push('/profile')">
-              <el-icon><User /></el-icon>个人中心
-            </el-dropdown-item>
-            <el-dropdown-item divided @click="handleLogout">
-              <el-icon><SwitchButton /></el-icon>退出登录
-            </el-dropdown-item>
+            <el-dropdown-item @click="router.push('/profile')"><el-icon><User /></el-icon>个人中心</el-dropdown-item>
+            <el-dropdown-item divided @click="handleLogout"><el-icon><SwitchButton /></el-icon>退出登录</el-dropdown-item>
           </el-dropdown-menu>
         </template>
       </el-dropdown>
+    </aside>
+
+    <button v-if="menuOpen" type="button" class="studio-scrim" aria-label="关闭导航" @click="menuOpen = false"></button>
+
+    <div class="studio-main">
+      <header class="studio-topbar">
+        <div class="studio-location">
+          <button class="studio-menu-button" type="button" aria-label="打开导航"
+            :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">
+            <el-icon><Expand /></el-icon>
+          </button>
+          <span>{{ route.meta.title }}</span>
+        </div>
+        <router-link v-if="route.path !== '/interview/create'" class="studio-quick-start" to="/interview/create">
+          <el-icon><Plus /></el-icon> 新建练习
+        </router-link>
+      </header>
+      <div class="studio-content"><slot /></div>
     </div>
-  </el-header>
+  </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 const route = useRoute()
 const router = useRouter()
+const menuOpen = ref(false)
+const username = ref('用户')
+const isMaintainer = ref(false)
 
-const activeMenu = computed(() => {
-  if (route.path.startsWith('/interview/create')) return '/interview/create'
-  if (route.path.startsWith('/interview/history')) return '/interview/history'
-  if (route.path.startsWith('/knowledge')) return '/knowledge'
-  return route.path
+watch(() => route.path, () => {
+  username.value = localStorage.getItem('username') || '用户'
+  isMaintainer.value = localStorage.getItem('role') === 'MAINTAINER'
+  menuOpen.value = false
+}, { immediate: true })
+
+const menuGroups = computed(() => {
+  const groups = [
+    { label: '面试训练', items: [
+      { to: '/', text: '训练工作台', icon: 'Grid' },
+      { to: '/interview/create', text: '开始面试', icon: 'Microphone' },
+      { to: '/interview/history', text: '练习记录', icon: 'Clock' }
+    ] },
+    { label: '备考资料', items: [
+      { to: '/experience', text: '面经库', icon: 'Collection' },
+      { to: '/knowledge', text: '我的笔记', icon: 'Notebook' }
+    ] }
+  ]
+  if (isMaintainer.value) groups.push({ label: '内容维护', items: [
+    { to: '/bank/manage', text: '题库维护', icon: 'Files' },
+    { to: '/content/manage', text: '公共资料', icon: 'Document' }
+  ] })
+  return groups
 })
 
-const username = localStorage.getItem('username') || '用户'
-// 角色在登录时写入，改角色需重新登录（后端仍会兜底校验 7004）
-const isMaintainer = localStorage.getItem('role') === 'MAINTAINER'
+function isActive(path) {
+  return route.path === path ||
+    (path === '/knowledge' && route.path.startsWith('/knowledge/')) ||
+    (path === '/interview/history' && route.name === 'InterviewReport')
+}
 
 function handleLogout() {
-  localStorage.removeItem('token')
-  localStorage.removeItem('username')
-  localStorage.removeItem('userId')
-  localStorage.removeItem('role')
+  for (const key of ['token', 'username', 'userId', 'role']) localStorage.removeItem(key)
   router.push('/login')
 }
 </script>
-
-<style scoped>
-.navbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  background: var(--color-surface);
-  border-bottom: 1px solid var(--color-border);
-  padding: 0 var(--space-lg);
-  height: 56px;
-  position: sticky;
-  top: 0;
-  z-index: 100;
-}
-
-.navbar-left .logo {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  text-decoration: none;
-  color: var(--color-primary);
-  font-weight: 600;
-  font-size: var(--text-base);
-}
-
-.navbar-center :deep(.el-menu) {
-  border-bottom: none;
-  background: transparent;
-}
-.navbar-center :deep(.el-menu-item) {
-  height: 56px;
-  line-height: 56px;
-}
-
-.navbar-right .user-info {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  cursor: pointer;
-  padding: var(--space-xs) var(--space-sm);
-  border-radius: 6px;
-}
-.navbar-right .user-info:hover {
-  background: var(--color-bg);
-}
-.username {
-  font-size: var(--text-sm);
-}
-</style>

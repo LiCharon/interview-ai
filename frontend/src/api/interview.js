@@ -98,11 +98,15 @@ function sseRequest(path, body, onContent, onResult, onError) {
     const decoder = new TextDecoder()
     let buffer = ''
     let currentEvent = ''
+    let settled = false
 
     try {
       while (true) {
         const { done, value } = await reader.read()
-        if (done) break
+        if (done) {
+          if (!settled && !controller.signal.aborted) onError({ message: '连接已结束，未收到完整结果。' })
+          break
+        }
 
         buffer += decoder.decode(value, { stream: true })
         const lines = buffer.split('\n')
@@ -115,16 +119,18 @@ function sseRequest(path, body, onContent, onResult, onError) {
             const data = line.substring(5).trim()
             if (currentEvent === 'content') {
               onContent(data)
-            } else if (currentEvent === 'result') {
+            } else if (currentEvent === 'result' && !settled) {
+              settled = true
               try { onResult(JSON.parse(data)) } catch { onResult(data) }
-            } else if (currentEvent === 'error') {
+            } else if (currentEvent === 'error' && !settled) {
+              settled = true
               try { onError(JSON.parse(data)) } catch { onError({ message: data }) }
             }
           }
         }
       }
     } catch (err) {
-      if (err.name !== 'AbortError') {
+      if (!settled && err.name !== 'AbortError') {
         onError({ message: '流式读取中断: ' + err.message })
       }
     }
@@ -208,11 +214,15 @@ export function agentChatStream(recordId, message, onMessage, onStatus, onError)
     const decoder = new TextDecoder()
     let buffer = ''
     let currentEvent = ''
+    let settled = false
 
     try {
       while (true) {
         const { done, value } = await reader.read()
-        if (done) break
+        if (done) {
+          if (!settled && !controller.signal.aborted) onError({ message: '连接已结束，未收到完整结果。' })
+          break
+        }
 
         buffer += decoder.decode(value, { stream: true })
         const lines = buffer.split('\n')
@@ -225,16 +235,18 @@ export function agentChatStream(recordId, message, onMessage, onStatus, onError)
             const data = line.substring(5).trim()
             if (currentEvent === 'message') {
               try { onMessage(JSON.parse(data)) } catch { /* 忽略坏数据 */ }
-            } else if (currentEvent === 'status') {
+            } else if (currentEvent === 'status' && !settled) {
+              settled = true
               try { onStatus(JSON.parse(data)) } catch { onStatus({}) }
-            } else if (currentEvent === 'error') {
+            } else if (currentEvent === 'error' && !settled) {
+              settled = true
               try { onError(JSON.parse(data)) } catch { onError({ message: data }) }
             }
           }
         }
       }
     } catch (err) {
-      if (err.name !== 'AbortError') {
+      if (!settled && err.name !== 'AbortError') {
         onError({ message: '流式读取中断: ' + err.message })
       }
     }
@@ -294,6 +306,7 @@ export function finishInterviewStream(recordId, onContent, onDone, onError) {
     const decoder = new TextDecoder()
     let buffer = ''
     let currentEvent = ''
+    let settled = false
     // 内容队列：用微延迟渲染实现逐字打字机效果
     const contentQueue = []
     let flushing = false
@@ -313,7 +326,10 @@ export function finishInterviewStream(recordId, onContent, onDone, onError) {
     try {
       while (true) {
         const { done, value } = await reader.read()
-        if (done) break
+        if (done) {
+          if (!settled && !controller.signal.aborted) onError({ message: '连接已结束，未收到完整结果。' })
+          break
+        }
 
         buffer += decoder.decode(value, { stream: true })
 
@@ -333,7 +349,8 @@ export function finishInterviewStream(recordId, onContent, onDone, onError) {
               if (!flushing) {
                 flushQueue()
               }
-            } else if (currentEvent === 'done') {
+            } else if (currentEvent === 'done' && !settled) {
+              settled = true
               // 等队列清空后再标记完成
               while (contentQueue.length > 0 || flushing) {
                 await new Promise(r => setTimeout(r, 10))
@@ -343,7 +360,8 @@ export function finishInterviewStream(recordId, onContent, onDone, onError) {
               } catch {
                 onDone({ message: '完成' })
               }
-            } else if (currentEvent === 'error') {
+            } else if (currentEvent === 'error' && !settled) {
+              settled = true
               try {
                 onError(JSON.parse(data))
               } catch {
@@ -355,7 +373,7 @@ export function finishInterviewStream(recordId, onContent, onDone, onError) {
         }
       }
     } catch (err) {
-      if (err.name !== 'AbortError') {
+      if (!settled && err.name !== 'AbortError') {
         onError({ message: '流式读取中断: ' + err.message })
       }
     }

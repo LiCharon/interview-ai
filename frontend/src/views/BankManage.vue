@@ -1,27 +1,28 @@
 <template>
-  <div class="manage-page">
-    <NavBar />
-    <main class="container">
-      <div class="page-head">
-        <div>
-          <h1>题库维护</h1>
-          <p class="sub">公共题库按岗位维护，学生端只读已发布内容。下架不删除，历史报告仍按当时的快照回看。</p>
+  <main class="page-container manage-page">
+    <header class="page-header">
+      <div>
+        <h1>题库维护</h1>
+        <p>按岗位筛选、编辑和发布面试题。题目下架后，历史报告仍可回看。</p>
+      </div>
+      <el-button type="primary" size="large" :icon="Plus" @click="openCreate">新增题目</el-button>
+    </header>
+
+    <section class="card bank-table">
+      <div class="table-toolbar">
+        <h2>题目列表 <span>{{ rows.length }} 条</span></h2>
+        <div class="filters">
+          <el-select v-model="query.positionCode" aria-label="岗位" placeholder="选择岗位" class="table-filter" @change="load">
+            <el-option v-for="p in positions" :key="p.code" :label="p.name" :value="p.code" />
+          </el-select>
+          <el-select v-model="query.questionType" aria-label="题型" placeholder="全部题型" clearable class="table-filter" @change="load">
+            <el-option v-for="t in typeOptions" :key="t.value" :label="t.label" :value="t.value" />
+          </el-select>
         </div>
-        <el-button type="primary" @click="openCreate">新增题目</el-button>
       </div>
 
-      <div class="filters">
-        <el-select v-model="query.positionCode" placeholder="选择岗位" style="width:180px" @change="load">
-          <el-option v-for="p in positions" :key="p.code" :label="p.name" :value="p.code" />
-        </el-select>
-        <el-select v-model="query.questionType" placeholder="全部题型" clearable style="width:180px" @change="load">
-          <el-option v-for="t in typeOptions" :key="t.value" :label="t.label" :value="t.value" />
-        </el-select>
-        <span class="hint">共 {{ rows.length }} 条</span>
-      </div>
-
-      <el-table :data="rows" v-loading="loading" border stripe>
-        <el-table-column prop="question" label="题目" min-width="300" show-overflow-tooltip />
+      <el-table :data="rows" v-loading="loading" empty-text="当前筛选条件下暂无题目">
+        <el-table-column prop="question" label="题目" min-width="260" show-overflow-tooltip />
         <el-table-column prop="questionType" label="题型" width="120">
           <template #default="{ row }">{{ typeLabel(row.questionType) }}</template>
         </el-table-column>
@@ -33,7 +34,7 @@
           </template>
         </el-table-column>
         <el-table-column prop="version" label="版本" width="80" align="center" />
-        <el-table-column label="操作" width="220" fixed="right">
+        <el-table-column label="操作" width="126" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
             <el-button v-if="row.status !== 'PUBLISHED'" link type="success" @click="changeStatus(row, 'PUBLISHED')">发布</el-button>
@@ -41,77 +42,80 @@
           </template>
         </el-table-column>
       </el-table>
+    </section>
 
-      <el-dialog v-model="dialogVisible" :title="form.id ? '编辑题目' : '新增题目'" width="760px" top="6vh">
-        <el-form ref="formRef" :model="form" :rules="rules" label-width="92px">
-          <el-form-item label="题目" prop="question">
-            <el-input v-model="form.question" type="textarea" :rows="3" placeholder="场景题请写明目标与约束" />
-          </el-form-item>
-          <el-row :gutter="12">
-            <el-col :span="8">
-              <el-form-item label="题型" prop="questionType">
-                <el-select v-model="form.questionType" style="width:100%">
-                  <el-option v-for="t in typeOptions" :key="t.value" :label="t.label" :value="t.value" />
-                </el-select>
-              </el-form-item>
-            </el-col>
-            <el-col :span="8">
-              <el-form-item label="难度">
-                <el-select v-model="form.difficulty" style="width:100%">
-                  <el-option label="简单" value="EASY" />
-                  <el-option label="中等" value="MEDIUM" />
-                  <el-option label="困难" value="HARD" />
-                </el-select>
-              </el-form-item>
-            </el-col>
-            <el-col :span="8">
-              <el-form-item label="状态">
-                <el-select v-model="form.status" style="width:100%">
-                  <el-option label="草稿" value="DRAFT" />
-                  <el-option label="已发布" value="PUBLISHED" />
-                  <el-option label="已下架" value="UNPUBLISHED" />
-                </el-select>
-              </el-form-item>
-            </el-col>
-          </el-row>
-          <el-form-item label="知识点">
-            <el-input v-model="form.knowledgePoint" placeholder="如：性能排查、幂等与事务" />
-          </el-form-item>
-          <el-form-item label="参考材料">
-            <el-input v-model="form.referenceMaterial" type="textarea" :rows="2"
-                      placeholder="评价时可引用的依据，会随题目一起进入评分上下文" />
-          </el-form-item>
-
-          <el-divider content-position="left">岗位设置</el-divider>
-          <div v-for="row in form.positions" :key="row.code" class="position-block">
-            <div class="position-row">
-              <el-checkbox v-model="row.enabled">{{ row.name }}</el-checkbox>
-              <el-select v-model="row.priority" :disabled="!row.enabled" style="width:110px">
-                <el-option :value="1" label="优先级 1" />
-                <el-option :value="2" label="优先级 2" />
-                <el-option :value="3" label="优先级 3" />
+    <el-dialog v-model="dialogVisible" :title="form.id ? '编辑题目' : '新增题目'" width="min(760px, calc(100vw - 32px))" top="6vh">
+      <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
+        <el-form-item label="题目" prop="question">
+          <el-input v-model="form.question" type="textarea" :rows="3" placeholder="场景题请写明目标与约束" />
+        </el-form-item>
+        <el-row :gutter="12">
+          <el-col :xs="24" :sm="8">
+            <el-form-item label="题型" prop="questionType">
+              <el-select v-model="form.questionType" style="width:100%">
+                <el-option v-for="t in typeOptions" :key="t.value" :label="t.label" :value="t.value" />
               </el-select>
-              <el-input v-model="row.followUpDirection" :disabled="!row.enabled"
-                        placeholder="追问方向，如：如何证明慢在数据库？" style="flex:1" />
-            </div>
-            <el-input v-if="row.enabled" v-model="row.scoringText" type="textarea" :rows="2"
-                      class="scoring-input"
-                      placeholder="该岗位的评分要点，用中文分号分隔，如：排查是否分层；能否说出证据；是否覆盖异常" />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="8">
+            <el-form-item label="难度">
+              <el-select v-model="form.difficulty" style="width:100%">
+                <el-option label="简单" value="EASY" />
+                <el-option label="中等" value="MEDIUM" />
+                <el-option label="困难" value="HARD" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="8">
+            <el-form-item label="状态">
+              <el-select v-model="form.status" style="width:100%">
+                <el-option label="草稿" value="DRAFT" />
+                <el-option label="已发布" value="PUBLISHED" />
+                <el-option label="已下架" value="UNPUBLISHED" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-form-item label="知识点">
+          <el-input v-model="form.knowledgePoint" placeholder="如：性能排查、幂等与事务" />
+        </el-form-item>
+        <el-form-item label="参考材料">
+          <el-input v-model="form.referenceMaterial" type="textarea" :rows="2"
+                    placeholder="评价时可引用的依据，会随题目一起进入评分上下文" />
+        </el-form-item>
+
+        <div class="position-heading">
+          <h3>岗位设置</h3>
+          <p>选择该题适用的岗位，并分别填写追问方向和评分要点。</p>
+        </div>
+        <div v-for="row in form.positions" :key="row.code" class="position-block">
+          <div class="position-row">
+            <el-checkbox v-model="row.enabled">{{ row.name }}</el-checkbox>
+            <el-select v-model="row.priority" :disabled="!row.enabled" aria-label="岗位优先级" class="priority-select">
+              <el-option :value="1" label="优先级 1" />
+              <el-option :value="2" label="优先级 2" />
+              <el-option :value="3" label="优先级 3" />
+            </el-select>
+            <el-input v-model="row.followUpDirection" :disabled="!row.enabled"
+                      aria-label="追问方向" placeholder="追问方向，如如何证明慢在数据库？" class="followup-input" />
           </div>
-        </el-form>
-        <template #footer>
-          <el-button @click="dialogVisible = false">取消</el-button>
-          <el-button type="primary" :loading="saving" @click="submit">保存</el-button>
-        </template>
-      </el-dialog>
-    </main>
-  </div>
+          <el-input v-if="row.enabled" v-model="row.scoringText" type="textarea" :rows="2"
+                    aria-label="评分要点"
+                    placeholder="该岗位的评分要点，用中文分号分隔，如：排查是否分层；能否说出证据；是否覆盖异常" />
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="submit">保存</el-button>
+      </template>
+    </el-dialog>
+  </main>
 </template>
 
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import NavBar from '../components/NavBar.vue'
+import { Plus } from '@element-plus/icons-vue'
 import { getPositions } from '../api/interview'
 import {
   listManageQuestions,
@@ -312,53 +316,25 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.manage-page {
-  min-height: 100vh;
-  background: var(--color-bg);
-}
-.container {
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: var(--space-xl) var(--space-lg);
-}
-.page-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  margin-bottom: var(--space-lg);
-}
-.page-head h1 {
-  font-size: var(--text-lg);
-  margin-bottom: 6px;
-}
-.sub {
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
-  max-width: 720px;
-}
-.filters {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-.hint {
-  color: var(--color-text-secondary);
-  font-size: 12px;
-}
-.position-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 10px;
-}
-.position-block {
-  margin-bottom: 16px;
-}
-.scoring-input {
-  margin-top: 2px;
-}
-.position-row :deep(.el-checkbox) {
-  width: 110px;
+.page-header, .table-toolbar, .filters { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.page-header, .table-toolbar { justify-content: space-between; }
+.table-toolbar { margin-bottom: 16px; }
+.table-toolbar h2 { font-size: 16px; }
+.table-toolbar h2 span { margin-left: 4px; color: var(--color-text-secondary); font-size: 12px; font-weight: 500; }
+.table-filter { width: 150px; }
+.bank-table :deep(.el-table) { width: 100%; --el-table-header-bg-color: var(--color-bg); --el-table-header-text-color: var(--color-text-secondary); }
+.bank-table :deep(.el-table .el-table__cell) { padding-block: 11px; }
+.position-heading { margin: 24px 0 12px; }
+.position-heading h3 { font-size: 15px; }
+.position-heading p { margin-top: 4px; color: var(--color-text-secondary); font-size: 12px; }
+.position-block { display: grid; gap: 10px; margin-top: 9px; padding: 12px; border: 1px solid var(--color-border); border-radius: 11px; background: var(--color-bg); }
+.position-row { display: grid; grid-template-columns: minmax(100px, auto) 110px minmax(0, 1fr); align-items: center; gap: 10px; }
+.priority-select { width: 100%; }
+
+@media (max-width: 580px) {
+  .table-filter { flex: 1; min-width: 0; }
+  .filters { width: 100%; }
+  .position-row { grid-template-columns: minmax(0, 1fr) 108px; }
+  .followup-input { grid-column: 1 / -1; }
 }
 </style>

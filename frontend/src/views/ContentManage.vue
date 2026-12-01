@@ -1,26 +1,26 @@
 <template>
-  <div class="manage-page">
-    <NavBar />
-    <main class="container">
-      <div class="page-head">
-        <div>
-          <h1>公共资料维护</h1>
-          <p class="sub">面经与公共笔记统一在这里发布和下架。下架只改状态，不删除内容；历史面试报告仍按当时的快照回看。</p>
-        </div>
+  <main class="page-container manage-page">
+    <header class="page-header">
+      <div>
+        <h1>公共资料维护</h1>
+        <p>管理面经和公开笔记的发布状态。内容下架后，历史面试报告仍可回看。</p>
       </div>
+    </header>
 
+    <section class="card content-table" aria-label="公共资料列表">
       <el-tabs v-model="activeTab" @tab-change="handleTabChange">
         <el-tab-pane label="面经" name="experience">
           <div class="filters">
-            <el-input v-model="expQuery.company" placeholder="按公司筛选" clearable style="width:200px"
+            <el-input v-model="expQuery.company" aria-label="公司" placeholder="按公司筛选" clearable class="company-filter"
                       @keyup.enter="reloadExperiences" @clear="reloadExperiences" />
-            <el-select v-model="expQuery.status" placeholder="全部状态" clearable style="width:160px"
+            <el-select v-model="expQuery.status" aria-label="面经状态" placeholder="全部状态" clearable class="status-filter"
                        @change="reloadExperiences">
               <el-option v-for="o in statusOptions" :key="o.value" :label="o.label" :value="o.value" />
             </el-select>
-            <el-button @click="reloadExperiences">查询</el-button>
+            <el-button :icon="Search" @click="reloadExperiences">查询</el-button>
+            <span class="count">{{ expTotal }} 条</span>
           </div>
-          <el-table :data="expRows" v-loading="expLoading" border stripe>
+          <el-table :data="expRows" v-loading="expLoading" empty-text="当前筛选条件下暂无面经">
             <el-table-column prop="company" label="公司" width="130" />
             <el-table-column prop="title" label="标题" min-width="260" show-overflow-tooltip />
             <el-table-column prop="position" label="岗位" width="140" show-overflow-tooltip />
@@ -33,7 +33,7 @@
             <el-table-column label="更新时间" width="130">
               <template #default="{ row }">{{ formatDate(row.updatedAt) }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="160" fixed="right">
+            <el-table-column label="操作" width="88" fixed="right">
               <template #default="{ row }">
                 <el-button v-if="row.status !== 'PUBLISHED'" link type="success"
                            @click="changeExperienceStatus(row, 'PUBLISHED')">发布</el-button>
@@ -41,21 +41,21 @@
               </template>
             </el-table-column>
           </el-table>
-          <div class="pager">
-            <el-pagination background layout="prev, pager, next" :total="expTotal" :page-size="expSize"
+          <div v-if="expTotal > expSize" class="pager">
+            <el-pagination background layout="prev, pager, next" :pager-count="5" :total="expTotal" :page-size="expSize"
                            :current-page="expPage" @current-change="handleExpPage" />
           </div>
         </el-tab-pane>
 
         <el-tab-pane label="公共笔记" name="notes">
           <div class="filters">
-            <el-select v-model="noteQuery.status" placeholder="全部状态" clearable style="width:180px"
+            <el-select v-model="noteQuery.status" aria-label="笔记状态" placeholder="全部状态" clearable class="status-filter"
                        @change="reloadNotes">
               <el-option v-for="o in statusOptions" :key="o.value" :label="o.label" :value="o.value" />
             </el-select>
-            <span class="hint">学生标记为公开但尚未发布的笔记，也会出现在这里，状态显示为「待发布」。</span>
+            <span class="count">{{ noteTotal }} 条</span>
           </div>
-          <el-table :data="noteRows" v-loading="noteLoading" border stripe>
+          <el-table :data="noteRows" v-loading="noteLoading" empty-text="当前筛选条件下暂无公开笔记">
             <el-table-column prop="title" label="标题" min-width="260" show-overflow-tooltip />
             <el-table-column label="分类" width="110" align="center">
               <template #default="{ row }">{{ row.category === 'RESUME_MATERIAL' ? '简历素材' : '面试笔记' }}</template>
@@ -70,7 +70,7 @@
             <el-table-column label="更新时间" width="130">
               <template #default="{ row }">{{ formatDate(row.updatedAt) }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="160" fixed="right">
+            <el-table-column label="操作" width="88" fixed="right">
               <template #default="{ row }">
                 <el-button v-if="row.status !== 'PUBLISHED'" link type="success"
                            @click="changeNoteStatus(row, 'PUBLISHED')">发布</el-button>
@@ -78,20 +78,20 @@
               </template>
             </el-table-column>
           </el-table>
-          <div class="pager">
-            <el-pagination background layout="prev, pager, next" :total="noteTotal" :page-size="noteSize"
+          <div v-if="noteTotal > noteSize" class="pager">
+            <el-pagination background layout="prev, pager, next" :pager-count="5" :total="noteTotal" :page-size="noteSize"
                            :current-page="notePage" @current-change="handleNotePage" />
           </div>
         </el-tab-pane>
       </el-tabs>
-    </main>
-  </div>
+    </section>
+  </main>
 </template>
 
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import NavBar from '../components/NavBar.vue'
+import { Search } from '@element-plus/icons-vue'
 import { getManageExperienceList, updateExperienceStatus } from '../api/experience'
 import { getManagePublicKnowledgeList, updateKnowledgePublishStatus } from '../api/knowledge'
 
@@ -217,40 +217,16 @@ onMounted(loadExperiences)
 </script>
 
 <style scoped>
-.manage-page {
-  min-height: 100vh;
-  background: var(--color-bg);
-}
-.container {
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: var(--space-xl) var(--space-lg);
-}
-.page-head {
-  margin-bottom: var(--space-lg);
-}
-.page-head h1 {
-  font-size: var(--text-lg);
-  margin-bottom: 6px;
-}
-.sub {
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
-  max-width: 760px;
-}
-.filters {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-.hint {
-  color: var(--color-text-secondary);
-  font-size: 12px;
-}
-.pager {
-  display: flex;
-  justify-content: center;
-  margin-top: var(--space-md);
+.filters { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.company-filter { width: 200px; }
+.status-filter { width: 150px; }
+.count { margin-left: auto; color: var(--color-text-secondary); font-size: 12px; }
+.content-table :deep(.el-table) { width: 100%; --el-table-header-bg-color: var(--color-bg); --el-table-header-text-color: var(--color-text-secondary); }
+.content-table :deep(.el-table .el-table__cell) { padding-block: 11px; }
+.pager { display: flex; justify-content: center; margin-top: var(--space-md); }
+
+@media (max-width: 500px) {
+  .company-filter { width: 100%; }
+  .status-filter { width: 128px; }
 }
 </style>

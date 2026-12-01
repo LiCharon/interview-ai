@@ -17,19 +17,19 @@ const routes = [
     path: '/',
     name: 'Home',
     component: () => import('../views/Home.vue'),
-    meta: { title: '首页', requiresAuth: true }
+    meta: { title: '训练工作台', requiresAuth: true }
   },
   {
     path: '/interview/create',
     name: 'InterviewCreate',
     component: () => import('../views/InterviewCreate.vue'),
-    meta: { title: '创建面试', requiresAuth: true }
+    meta: { title: '开始面试', requiresAuth: true }
   },
   {
     path: '/interview/:id',
     name: 'InterviewRoom',
     component: () => import('../views/InterviewRoom.vue'),
-    meta: { title: '模拟面试', requiresAuth: true }
+    meta: { title: '模拟面试', requiresAuth: true, focusMode: true }
   },
   {
     path: '/interview/:id/report',
@@ -41,7 +41,7 @@ const routes = [
     path: '/interview/agent/:id',
     name: 'InterviewAgentRoom',
     component: () => import('../views/InterviewAgentRoom.vue'),
-    meta: { title: 'AI面试官', requiresAuth: true }
+    meta: { title: 'AI 面试官', requiresAuth: true, focusMode: true }
   },
   {
     path: '/interview/history',
