@@ -10,7 +10,7 @@ docs/
 ├── specs/           ← 流程规范（AI_CODING_SPEC.md，权威）
 ├── devdocs/         ← 项目自述五件套（立项/功能大纲/实施/整改日志/设计决策）
 ├── journal/         ← 开发日志 DEV_JOURNAL.md + 状态快照 STATUS.md
-├── plans/           ← 里程碑计划（暂空，有 M 计划时入此）
+├── plans/           ← 里程碑计划（含 JavaEE 课设改造计划）
 └── archive/         ← 过期归档（2026-08-10 审计报告——D/E/F/G 批依据，做完前是活文档）
 ```
 

@@ -6,10 +6,10 @@ InterviewAI 帮助学生围绕目标岗位练习面试。填写岗位、简历�
 |---|---|
 | 准备一场面试 | 登录后打开「创建面试」，填写岗位、简历和 JD，也可按页面提示生成 JD |
 | 参加模拟面试 | 从创建页进入面试。系统支持预生成题目和 Agent 对话两种模式 |
-| 查看反馈 | 从面试历史打开报告，查看评分和薄弱知识点 |
+| 查看反馈 | 从练习记录打开报告，查看原答、逐题评分与资料依据。选择薄弱点后可查找笔记或发起同岗位练习 |
 | 查阅学习资料 | 进入面经库搜索面经，或在个人知识库整理笔记 |
 
-课设分支计划支持 Java 后端、Web 前端、AI 应用开发三个岗位的专门题库与评价。当前创建页仍支持自由填写岗位。
+创建页可以选择 Java 后端、Web 前端或 AI 应用开发。固定流程的场景题按岗位使用不同评分维度。训练工作台按岗位、练习模式和难度展示已完成且有评分的练习记录。
 
 前端使用 Vue 3 和 Element Plus，后端使用 Java 11、Spring Boot 和 MyBatis-Plus。MySQL 保存用户、面试和笔记，Redis 用于缓存。模型服务负责出题、追问和评价。
 
@@ -98,6 +98,17 @@ app:
   maintainer:
     code: your_maintainer_code
 ```
+
+### 可选配置：豆包语音识别
+
+在火山引擎新版豆包语音控制台开通录音文件识别极速版资源 `volc.bigasr.auc_turbo`。在启动后端的进程环境中设置 `VOLCENGINE_ASR_API_KEY`，或在本机私有配置 `src/main/resources/application-dev.yml` 中设置 `voice.volcengine.api-key`。配置后重启后端。密钥仅供后端使用。
+
+- 页面需通过 HTTPS 或 `localhost` 访问，麦克风权限由浏览器管理。
+- 固定流程的主问题、追问和 Agent 对话均可单段录音，最长 90 秒。点击结束后由后端将录音发送给豆包转写，转写追加到回答框，可继续编辑并由本人手动提交。
+- 当前的语音观察包括录音时长和按转写文本估算的语速。时长包含停顿，语速只用于练习参考。应用不存录音或该语音统计。问题朗读由浏览器可用的本地语音提供。
+- 未配置、拒绝权限、识别失败或超时，都可以继续打字。接口为登录后的 `GET /api/voice/status` 与 `POST /api/voice/transcribe`，后者接收页面生成的 PCM WAV。
+
+[录音文件识别极速版官方文档](https://docs.volcengine.com/docs/doubao-voice/large-model-recording-file-lite-recognition-api?lang=zh)
 
 ### 3. 启动
 
