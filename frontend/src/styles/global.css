@@ -1,5 +1,25 @@
 @import './variables.css';
 
+:root {
+  --color-primary: #364db7;
+  --color-primary-light: #e9eeff;
+  --color-bg: #f3f5fb;
+  --color-border: #dfe5f0;
+  --color-text: #192645;
+  --color-text-secondary: #52617b;
+  --score-high: #17715c;
+  --score-mid: #8b571d;
+  --score-low: #a53848;
+  --el-color-primary: var(--color-primary);
+  --el-color-primary-light-3: #5b70cb;
+  --el-color-primary-light-5: #8999df;
+  --el-color-primary-light-7: #becaf1;
+  --el-color-primary-light-8: #d9e1f9;
+  --el-color-primary-light-9: var(--color-primary-light);
+  --el-color-primary-dark-2: #273b96;
+  --el-border-radius-base: 8px;
+}
+
 * {
   margin: 0;
   padding: 0;
@@ -8,7 +28,10 @@
 
 html, body {
   height: 100%;
-  font-family: 'Helvetica Neue', Helvetica, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+
+html body {
+  font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   font-size: var(--text-sm);
   color: var(--color-text);
   background-color: var(--color-bg);
@@ -17,6 +40,11 @@ html, body {
 
 #app {
   min-height: 100vh;
+}
+
+:where(a, button, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 3px;
 }
 
 /* ===== 通用布局 ===== */
@@ -31,21 +59,23 @@ html, body {
 }
 
 .page-header h1 {
-  font-size: var(--text-xl);
-  font-weight: 600;
+  font-size: clamp(24px, 3vw, 32px);
+  font-weight: 720;
   margin-bottom: var(--space-xs);
 }
 
 .page-header p {
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
+  line-height: 1.6;
 }
 
 /* ===== 卡片 ===== */
 .card {
   background: var(--color-surface);
-  border-radius: 8px;
+  border-radius: 14px;
   border: 1px solid var(--color-border);
+  box-shadow: 0 2px 4px #263b6d07;
   padding: var(--space-lg);
   margin-bottom: var(--space-md);
 }
@@ -72,3 +102,77 @@ html, body {
 .score-high { color: var(--score-high); font-weight: 600; }
 .score-mid  { color: var(--score-mid); font-weight: 600; }
 .score-low  { color: var(--score-low); font-weight: 600; }
+
+/* 各页面共用同一个导航，窄屏时保留可横向滚动的全部入口。 */
+header.el-header.navbar {
+  --navbar-height: 64px;
+  height: var(--navbar-height);
+  gap: 16px;
+  padding-inline: clamp(16px, 3vw, 44px);
+}
+
+.navbar .navbar-left,
+.navbar .navbar-right { flex: 0 0 auto; }
+
+.navbar .navbar-left .logo { color: var(--color-text); white-space: nowrap; }
+
+.navbar .logo > .el-icon {
+  width: 34px;
+  height: 34px;
+  background: var(--color-primary-light);
+  color: var(--color-primary);
+  border-radius: 10px;
+}
+
+.navbar .navbar-center {
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.navbar .navbar-center .el-menu--horizontal {
+  --el-menu-horizontal-height: var(--navbar-height);
+  width: max-content;
+}
+
+.navbar .navbar-center .el-menu--horizontal > .el-menu-item {
+  height: var(--navbar-height);
+  padding: 0 clamp(10px, 1vw, 16px);
+  line-height: var(--navbar-height);
+  color: var(--color-text-secondary);
+}
+
+.navbar .navbar-center .el-menu--horizontal > .el-menu-item.is-active {
+  background: #f4f6ff;
+  font-weight: 650;
+}
+
+.navbar .navbar-center .el-menu-item:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -4px;
+}
+
+.navbar .username {
+  display: block;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 920px) {
+  header.el-header.navbar {
+    --navbar-height: 46px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 12px;
+    height: auto;
+    padding-top: 5px;
+  }
+
+  .navbar .navbar-left,
+  .navbar .navbar-right { min-height: 46px; display: flex; align-items: center; }
+  .navbar .navbar-right { grid-column: 2; grid-row: 1; }
+  .navbar .navbar-center { grid-column: 1 / -1; }
+  .navbar .navbar-center .el-menu--horizontal > .el-menu-item { padding-inline: 12px; }
+}
