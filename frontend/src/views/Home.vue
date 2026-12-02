@@ -1,30 +1,21 @@
 <template>
   <main class="page-container workspace">
-    <header class="page-header">
-      <div>
-        <h1>面试练习室</h1>
-        <p>按岗位练习，读反馈，再针对薄弱点练一轮。</p>
-      </div>
-    </header>
-
     <section class="training-hero" aria-labelledby="training-title">
       <div class="hero-copy">
-        <span class="hero-label"><el-icon><Microphone /></el-icon> 模拟面试</span>
-        <h2 id="training-title">准备好下一场<br class="hero-break">技术面试。</h2>
-        <p>带上目标岗位和简历，从实际场景开始练习。</p>
+        <h1 id="training-title">面试练习室</h1>
+        <p>选一个目标岗位，带着简历练一场。</p>
         <div class="hero-actions">
           <router-link class="studio-action studio-action-primary" to="/interview/create">开始模拟面试</router-link>
-          <router-link class="studio-action history-link" to="/interview/history">查看记录</router-link>
         </div>
       </div>
 
       <figure class="scenario-preview">
-        <figcaption><span class="scenario-icon"><el-icon><ChatLineRound /></el-icon></span> 场景题评分示例</figcaption>
-        <p class="scenario-question">接口收到了重复请求，你会怎么定位和处理？</p>
+        <figcaption>场景题示例</figcaption>
+        <p class="scenario-question">接口收到重复请求，你会怎么处理？</p>
         <dl class="role-focus">
-          <div><dt><el-icon><Coin /></el-icon> Java 后端</dt><dd>异常处理、幂等</dd></div>
-          <div><dt><el-icon><Monitor /></el-icon> Web 前端</dt><dd>状态时序、交互边界</dd></div>
-          <div><dt><el-icon><MagicStick /></el-icon> AI 应用开发</dt><dd>验证依据、失败恢复</dd></div>
+          <div><dt>Java 后端</dt><dd>异常处理、幂等</dd></div>
+          <div><dt>Web 前端</dt><dd>状态时序、交互边界</dd></div>
+          <div><dt>AI 应用开发</dt><dd>验证依据、失败恢复</dd></div>
         </dl>
       </figure>
     </section>
@@ -32,25 +23,25 @@
     <section class="training-overview" aria-labelledby="overview-title" :aria-busy="loading" v-loading="loading">
       <header class="section-heading"><h2 id="overview-title">训练概览</h2></header>
       <div v-if="loadFailed" class="card overview-message" role="alert">
-        <div><h3>暂时无法读取训练数据</h3><p>重试即可重新加载统计和最近记录。</p></div>
+        <div><h3>暂时无法读取训练数据</h3></div>
         <el-button @click="loadDashboard">重新加载</el-button>
       </div>
       <template v-else>
         <dl class="stats-row">
           <div class="stat-card">
-            <dt><el-icon><TrendCharts /></el-icon> 面试总场次</dt>
+            <dt>面试总场次</dt>
             <dd>{{ loading ? '—' : data.totalInterviews || 0 }}</dd>
           </div>
           <div class="stat-card">
-            <dt><el-icon><Medal /></el-icon> 平均得分</dt>
+            <dt>平均得分</dt>
             <dd :class="scoreClass(data.avgScore)">{{ data.completedCount ? data.avgScore ?? '—' : '—' }}</dd>
           </div>
           <div class="stat-card">
-            <dt><el-icon><CircleCheck /></el-icon> 已完成</dt>
+            <dt>已完成</dt>
             <dd>{{ loading ? '—' : data.completedCount || 0 }}</dd>
           </div>
           <div class="stat-card">
-            <dt><el-icon><Clock /></el-icon> 进行中</dt>
+            <dt>进行中</dt>
             <dd>{{ loading ? '—' : data.inProgressCount || 0 }}</dd>
           </div>
         </dl>
@@ -64,7 +55,6 @@
               </header>
               <ul v-if="data.recentInterviews?.length" class="recent-list">
                 <li v-for="row in data.recentInterviews" :key="row.id">
-                  <span class="recent-icon"><el-icon><Document /></el-icon></span>
                   <div class="recent-role">
                     <strong>{{ row.position }}</strong>
                     <span v-if="row.company">{{ row.company }}</span>
@@ -101,7 +91,6 @@
         </template>
 
         <div v-else-if="!loading" class="card overview-message empty-guide">
-          <span class="recent-icon"><el-icon><Document /></el-icon></span>
           <div><h3>还没有面试记录</h3><p>完成第一场练习后，可以在这里回看表现。</p></div>
         </div>
       </template>
@@ -174,6 +163,7 @@ function renderPieChart() {
   pieChart = echarts.init(pieChartRef.value)
   pieChart.setOption({
     animation: false,
+    textStyle: { fontFamily: getComputedStyle(pieChartRef.value).fontFamily },
     tooltip: { trigger: 'item', confine: true, formatter: '{b}: {c}次 ({d}%)' },
     legend: { bottom: 0, textStyle: { fontSize: 11 } },
     series: [{
@@ -184,10 +174,10 @@ function renderPieChart() {
       label: { show: false },
       emphasis: { label: { show: true, fontSize: 14, fontWeight: 'bold' } },
       data: [
-        { value: d.excellent || 0, name: '优秀(>=85)', itemStyle: { color: '#20856e' } },
-        { value: d.good || 0, name: '良好(70-84)', itemStyle: { color: '#6653e0' } },
-        { value: d.average || 0, name: '一般(60-69)', itemStyle: { color: '#b16f29' } },
-        { value: d.poor || 0, name: '需加强(<60)', itemStyle: { color: '#bd5661' } }
+        { value: d.excellent || 0, name: '优秀(>=85)', itemStyle: { color: '#276d5e' } },
+        { value: d.good || 0, name: '良好(70-84)', itemStyle: { color: '#527d9c' } },
+        { value: d.average || 0, name: '一般(60-69)', itemStyle: { color: '#a17949' } },
+        { value: d.poor || 0, name: '需加强(<60)', itemStyle: { color: '#a66b74' } }
       ].filter(d => d.value > 0)
     }]
   })
@@ -203,85 +193,52 @@ function scoreClass(s) {
 
 <style scoped>
 .training-hero {
-  position: relative;
-  isolation: isolate;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, .96fr);
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
   align-items: center;
-  gap: clamp(20px, 4vw, 68px);
-  overflow: hidden;
-  padding: clamp(24px, 4.3vw, 59px);
-  border: 1px solid #e5defa;
-  border-radius: 22px;
-  background: #ede8ff;
+  gap: clamp(24px, 6vw, 92px);
+  padding: clamp(24px, 4.5vw, 64px);
+  border: 1px solid var(--color-border);
+  border-radius: 15px;
+  background: var(--color-surface);
 }
-.training-hero::before {
-  position: absolute;
-  z-index: -1;
-  inset: 0 0 0 45%;
-  background: radial-gradient(#9783dc45 1px, transparent 1px) 0 0 / 16px 16px;
-  mask-image: linear-gradient(90deg, transparent, #000 50%);
-  content: '';
+.hero-copy h1 {
+  color: var(--color-text);
+  font-size: clamp(34px, 4.5vw, 58px);
+  font-weight: 700;
+  line-height: 1.16;
 }
-.hero-label, .scenario-preview figcaption { display: flex; align-items: center; gap: 8px; font-weight: 700; }
-.hero-label { margin-bottom: 11px; color: #4c3aa6; font-size: 13px; }
-.hero-label .el-icon { font-size: 17px; }
-.hero-copy h2 {
-  margin-bottom: 13px;
-  color: #211735;
-  font-size: clamp(32px, 4.7vw, 65px);
-  letter-spacing: -.045em;
-  font-weight: 780;
-  line-height: 1.08;
-}
-.hero-copy p { color: #554669; font-size: clamp(14px, 1.25vw, 16px); }
-.hero-actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 20px; }
-.hero-actions a { min-height: 42px; padding-inline: 15px; }
-.history-link { background: #ffffff8c; border-color: #ded4f6; }
-.scenario-preview {
-  position: relative;
-  min-width: 0;
-  padding: clamp(16px, 2.2vw, 26px);
-  border: 1px solid #e2dcef;
-  border-radius: 17px;
-  background: #fff;
-  box-shadow: 8px 8px 0 #ded4f8;
-}
-.scenario-preview figcaption { color: #51418a; font-size: 13px; }
-.scenario-icon, .recent-icon {
-  display: grid;
-  flex: 0 0 30px;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  background: var(--color-primary-light);
-  border-radius: 9px;
-  color: var(--color-primary);
-  font-size: 16px;
-}
-.scenario-question { margin: 13px 0 14px; font-size: clamp(16px, 1.55vw, 23px); font-weight: 700; line-height: 1.45; }
+.hero-copy p { margin-top: 12px; color: var(--color-text-secondary); font-size: 16px; }
+.hero-actions { margin-top: 25px; }
+.hero-actions a { min-height: 44px; padding-inline: 16px; }
+.scenario-preview { min-width: 0; padding-inline-start: clamp(16px, 2.4vw, 32px); border-inline-start: 1px solid var(--color-border); }
+.scenario-preview figcaption { color: var(--color-text-secondary); font-size: 13px; }
+.scenario-question { margin: 6px 0 13px; font-size: clamp(16px, 1.45vw, 20px); font-weight: 650; line-height: 1.45; }
 .role-focus > div {
   display: grid;
-  grid-template-columns: minmax(106px, .9fr) minmax(0, 1fr);
-  align-items: center;
-  gap: 7px;
-  padding: 8px 0;
-  border-top: 1px solid #eeeaf5;
+  grid-template-columns: minmax(94px, .8fr) minmax(0, 1fr);
+  gap: 8px;
+  padding-block: 5px;
   font-size: 13px;
 }
-.role-focus dt { display: flex; align-items: center; gap: 7px; font-weight: 650; }
-.role-focus dt .el-icon { color: #6752b8; flex: 0 0 auto; }
+.role-focus dt { font-weight: 650; }
 .role-focus dd { color: var(--color-text-secondary); }
 
-.training-overview { margin-top: 25px; }
-.section-heading { margin-bottom: 12px; }
-.section-heading h2 { font-size: 21px; }
-.stats-row, .overview-grid { display: grid; gap: 13px; margin-bottom: 15px; }
-.stats-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.stat-card { padding: 14px 16px; border: 1px solid var(--color-border); border-radius: 14px; background: var(--color-surface); }
-.stat-card dt { display: flex; align-items: center; gap: 7px; color: var(--color-text-secondary); }
-.stat-card dt .el-icon { color: var(--color-primary); font-size: 16px; }
-.stat-card dd { margin-top: 4px; font-size: 27px; font-weight: 720; font-variant-numeric: tabular-nums; }
+.training-overview { margin-top: clamp(29px, 4vw, 48px); }
+.section-heading { margin-bottom: 14px; }
+.section-heading h2 { font-size: 21px; font-weight: 700; }
+.stats-row, .overview-grid { display: grid; margin-bottom: 20px; }
+.stats-row {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+}
+.stat-card { padding: 16px clamp(12px, 2vw, 24px); }
+.stat-card + .stat-card { border-inline-start: 1px solid var(--color-border); }
+.stat-card dt { color: var(--color-text-secondary); }
+.stat-card dd { margin-top: 4px; font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.overview-grid { gap: 20px; }
 
 .overview-grid { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); }
 .workspace .card { margin-bottom: 0; }
@@ -290,8 +247,8 @@ function scoreClass(s) {
 .panel-heading a, .recent-list a { color: var(--color-primary); font-weight: 650; text-decoration: none; }
 .panel-heading a:hover, .recent-list a:hover { text-decoration: underline; }
 .recent-list, .weak-list { margin-top: 11px; list-style: none; }
-.recent-list li, .weak-list li { display: grid; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--color-border); }
-.recent-list li { grid-template-columns: auto minmax(0, 1fr) auto auto auto; }
+.recent-list li, .weak-list li { display: grid; align-items: center; gap: 11px; padding: 13px 0; border-top: 1px solid var(--color-border); }
+.recent-list li { grid-template-columns: minmax(0, 1fr) auto auto auto; }
 .recent-role { display: grid; gap: 1px; overflow-wrap: anywhere; }
 .recent-role span { color: var(--color-text-secondary); font-size: 12px; }
 .recent-score { white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -302,19 +259,15 @@ function scoreClass(s) {
 .overview-message p { margin-top: 4px; color: var(--color-text-secondary); }
 .empty-guide { justify-content: flex-start; }
 
-@media (max-width: 1160px) {
-  .hero-break { display: none; }
-  .overview-grid { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
-}
-@media (max-width: 960px) and (min-width: 776px), (max-width: 650px) {
+@media (max-width: 1030px) and (min-width: 776px), (max-width: 650px) {
   .training-hero, .overview-grid { grid-template-columns: minmax(0, 1fr); }
-  .training-hero::before { inset: 44% 0 0; }
+  .scenario-preview { padding: 18px 0 0; border: 0; border-top: 1px solid var(--color-border); }
 }
 @media (max-width: 560px) {
-  .training-hero { padding: 22px; gap: 19px; border-radius: 17px; }
-  .stats-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
-  .stat-card { padding: 11px 12px; }
-  .recent-list li { grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 7px; font-size: 13px; }
-  .recent-list .recent-icon { display: none; }
+  .training-hero { padding: 22px; gap: 22px; }
+  .stats-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat-card:nth-child(3) { border-inline-start: 0; }
+  .stat-card:nth-child(n + 3) { border-top: 1px solid var(--color-border); }
+  .recent-list li { gap: 7px; font-size: 13px; }
 }
 </style>
