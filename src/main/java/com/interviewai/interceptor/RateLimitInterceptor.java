@@ -50,31 +50,38 @@ public class RateLimitInterceptor implements HandlerInterceptor {
             identity = "ip:" + getClientIp(request);
         }
 
-        // 构建 Redis Key: rate_limit:{业务key}:{identity}
-        String redisKey = "rate_limit:" + rateLimit.key() + ":" + identity;
+        checkRateLimit(rateLimit.key(), identity, rateLimit.count(), rateLimit.time(),
+                rateLimit.timeUnit(), rateLimit.message());
+        return true;
+    }
+
+    public void checkUserRateLimit(String key, long userId, int limit, long time, TimeUnit unit, String message) {
+        checkRateLimit(key, "u:" + userId, limit, time, unit, message);
+    }
+
+    private void checkRateLimit(String key, String identity, int limit, long time, TimeUnit unit, String message) {
+        String redisKey = "rate_limit:" + key + ":" + identity;
 
         try {
             // 先原子性地创建 key 并设置过期时间（SET NX EX）
             // 即使后续 increment 前崩溃，key 也有 TTL，不会永久锁定用户
             redisTemplate.opsForValue()
-                    .setIfAbsent(redisKey, 0, rateLimit.time(), rateLimit.timeUnit());
+                    .setIfAbsent(redisKey, 0, time, unit);
 
             // 自增计数
             Long count = redisTemplate.opsForValue().increment(redisKey);
 
             // 判断是否超限（count 为 null 时放行，fail-open）
-            if (count != null && count > rateLimit.count()) {
-                log.warn("接口限流触发: identity={}, key={}, count={}", identity, rateLimit.key(), count);
-                throw new BusinessException(ResultCode.INTERVIEW_LIMIT_EXCEEDED, rateLimit.message());
+            if (count != null && count > limit) {
+                log.warn("接口限流触发: identity={}, key={}, count={}", identity, key, count);
+                throw new BusinessException(ResultCode.INTERVIEW_LIMIT_EXCEEDED, message);
             }
         } catch (BusinessException e) {
             throw e; // 限流异常透传
         } catch (Exception e) {
             // Redis 不可用时 fail-open：记录错误但放行请求
-            log.error("限流 Redis 异常，放行请求: key={}, identity={}", rateLimit.key(), identity, e);
+            log.error("限流 Redis 异常，放行请求: key={}, identity={}", key, identity, e);
         }
-
-        return true;
     }
 
     /**

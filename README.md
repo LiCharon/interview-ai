@@ -101,14 +101,14 @@ app:
 
 ### 可选配置：豆包语音识别
 
-在火山引擎新版豆包语音控制台开通录音文件识别极速版资源 `volc.bigasr.auc_turbo`。在启动后端的进程环境中设置 `VOLCENGINE_ASR_API_KEY`，或在本机私有配置 `src/main/resources/application-dev.yml` 中设置 `voice.volcengine.api-key`。配置后重启后端。密钥仅供后端使用。
+在火山引擎豆包语音控制台开通流式语音识别 2.0 小时版资源 `volc.seedasr.sauc.duration`。在启动后端的进程环境中设置 `VOLCENGINE_ASR_API_KEY`，或在本机私有配置 `src/main/resources/application-dev.yml` 中设置 `voice.volcengine.api-key`。配置后重启后端。密钥仅供后端使用。
 
 - 页面需通过 HTTPS 或 `localhost` 访问，麦克风权限由浏览器管理。
-- 固定流程的主问题、追问和 Agent 对话均可单段录音，最长 90 秒。点击结束后由后端将录音发送给豆包转写，转写追加到回答框，可继续编辑并由本人手动提交。
+- 固定流程的主问题、追问和 Agent 对话均可单段录音，最长 90 秒。录音过程中按片段发送给豆包，页面显示实时识别文字。停止录音后，最终结果追加到回答框，可继续编辑并手动提交。
 - 当前的语音观察包括录音时长和按转写文本估算的语速。时长包含停顿，语速只用于练习参考。应用不存录音或该语音统计。问题朗读由浏览器可用的本地语音提供。
-- 未配置、拒绝权限、识别失败或超时，都可以继续打字。接口为登录后的 `GET /api/voice/status` 与 `POST /api/voice/transcribe`，后者接收页面生成的 PCM WAV。
+- 未配置、拒绝权限、识别失败或超时，都可以继续打字。页面通过 `GET /api/voice/status` 查询配置，通过经登录验证的 `/api/voice/stream` WebSocket 发送 16 kHz 单声道 PCM。反向代理需要转发该路径的 WebSocket 升级请求。
 
-[录音文件识别极速版官方文档](https://docs.volcengine.com/docs/doubao-voice/large-model-recording-file-lite-recognition-api?lang=zh)
+[豆包流式语音识别官方文档](https://docs.volcengine.com/docs/doubao-voice/bidirectional-streaming-automatic-speech-recognition-websocket?lang=zh)
 
 ### 3. 启动
 

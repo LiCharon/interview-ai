@@ -10,6 +10,7 @@ export default defineConfig({
       '/api': {
         target: 'http://localhost:8080',
         changeOrigin: true,
+        ws: true,
         // SSE 需要禁用代理缓冲，否则流式响应会被一次性缓冲后发送
         configure: (proxy) => {
           proxy.on('proxyRes', (proxyRes, req, res) => {

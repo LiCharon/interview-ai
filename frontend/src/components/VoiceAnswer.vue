@@ -7,7 +7,7 @@
         type="danger"
         plain
         @click="stopRecording"
-      >结束录音并转写 · {{ elapsed }} / {{ maxSeconds }} 秒</el-button>
+      >结束录音 · {{ elapsed }} / {{ maxSeconds }} 秒</el-button>
       <el-button
         v-else
         size="small"
@@ -28,6 +28,9 @@
     <p v-if="message || hint" class="voice-message" :class="{ 'is-error': failed }" aria-live="polite">
       {{ message || hint }}
     </p>
+    <div v-if="liveTranscript" class="voice-preview" role="region" aria-label="实时转写">
+      {{ liveTranscript }}
+    </div>
     <p v-if="speechRate" class="voice-message" aria-live="polite">
       估算语速 {{ speechRate }}（按转写文字计算，录音时长包含停顿）
     </p>
@@ -55,19 +58,21 @@ const state = ref('idle')
 const message = ref('')
 const failed = ref(false)
 const speechRate = ref('')
+const liveTranscript = ref('')
 const voices = shallowRef([])
 const readingQuestion = ref(false)
 const busy = computed(() => state.value !== 'idle')
 const recordLabel = computed(() => ({
   opening: '等待麦克风',
+  connecting: '正在连接语音识别',
   stopping: '正在结束录音',
-  transcribing: '正在转写'
+  transcribing: '等待最后一段文字'
 })[state.value] || '语音作答')
 const hint = computed(() => {
   if (!canRecord) return '当前页面无法使用麦克风，可以继续文字作答。'
   if (configured.value === false) return '语音识别未启用，可以继续文字作答。'
   if (configured.value === null) return '正在检查语音识别服务。'
-  if (!busy.value) return '录音会发送至豆包语音转写，识别文字可在回答框修改。'
+  if (!busy.value) return '录音时会实时显示识别文字，结束后可在回答框编辑。'
   return ''
 })
 const localVoice = computed(() => {
@@ -91,6 +96,7 @@ watch(() => props.question, () => {
   stopReading()
   message.value = ''
   speechRate.value = ''
+  liveTranscript.value = ''
 })
 
 onMounted(() => {
@@ -106,14 +112,11 @@ onBeforeUnmount(() => {
   window.speechSynthesis?.removeEventListener('voiceschanged', updateVoices)
 })
 
-async function voiceRequest(path, signal, audio) {
-  const response = await fetch(`/api/voice/${path}`, {
-    method: audio ? 'POST' : 'GET',
+async function voiceRequest(signal) {
+  const response = await fetch('/api/voice/status', {
     headers: {
-      Authorization: `Bearer ${localStorage.getItem('token') || ''}`,
-      ...(audio ? { 'Content-Type': 'audio/wav' } : {})
+      Authorization: `Bearer ${localStorage.getItem('token') || ''}`
     },
-    body: audio,
     signal
   })
   if (response.status === 401) handleUnauthorized()
@@ -131,7 +134,7 @@ async function checkConfiguration() {
     showFailure('暂时无法检查语音识别服务，可以继续文字作答。')
   }, 8000)
   try {
-    const settings = await voiceRequest('status', statusRequest.signal)
+    const settings = await voiceRequest(statusRequest.signal)
     configured.value = settings.configured
     maxSeconds.value = settings.maxSeconds
   } catch (error) {
@@ -149,9 +152,10 @@ async function startRecording() {
   message.value = ''
   failed.value = false
   speechRate.value = ''
+  liveTranscript.value = ''
   elapsed.value = 0
 
-  const session = { controller: new AbortController() }
+  const session = {}
   currentSession = session
   state.value = 'opening'
   try {
@@ -167,6 +171,9 @@ async function startRecording() {
     await context.audioWorklet.addModule(captureModule)
     if (currentSession !== session) return
 
+    state.value = 'connecting'
+    await openVoiceStream(session)
+    if (currentSession !== session) return
     const source = context.createMediaStreamSource(stream)
     session.node = new AudioWorkletNode(context, 'voice-capture', {
       channelCount: 1,
@@ -174,13 +181,12 @@ async function startRecording() {
       outputChannelCount: [1],
       processorOptions: { maxSeconds: maxSeconds.value }
     })
-    session.node.port.onmessage = ({ data }) => transcribe(session, data)
+    session.node.port.onmessage = ({ data }) => sendCapture(session, data)
     session.node.onprocessorerror = () => failSession(session, '录音发生中断，请重录或直接输入。')
     stream.getAudioTracks().forEach(track => {
       track.onended = () => failSession(session, '麦克风已断开，请重录或直接输入。')
     })
     source.connect(session.node)
-    // The worklet emits no sound. Keep it connected so the browser schedules it to record.
     session.node.connect(context.destination)
     await context.resume()
     if (currentSession !== session) return
@@ -189,12 +195,58 @@ async function startRecording() {
     state.value = 'recording'
     session.timer = window.setInterval(() => {
       elapsed.value = Math.min(maxSeconds.value, Math.floor((performance.now() - started) / 1000))
-      if (elapsed.value >= maxSeconds.value) stopRecording()
     }, 250)
   } catch (error) {
     const denied = error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError'
-    failSession(session, denied ? '麦克风权限未开启，请允许后重试或直接输入。' : '无法开始录音，请检查麦克风或直接输入。')
+    const unavailable = '无法开始录音，请检查麦克风或直接输入。'
+    failSession(session, denied ? '麦克风权限未开启，请允许后重试或直接输入。' : session.connectionMessage || unavailable)
   }
+}
+
+function openVoiceStream(session) {
+  return new Promise((resolve, reject) => {
+    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const socket = new WebSocket(`${protocol}//${location.host}/api/voice/stream`)
+    session.socket = socket
+    const onFailure = (text) => {
+      session.connectionMessage = text
+      reject(new Error(text))
+      failSession(session, text)
+    }
+    session.connectionTimeout = window.setTimeout(() => onFailure('连接语音服务超时，可以继续打字。'), 12000)
+    socket.onopen = () => {
+      socket.send(JSON.stringify({ type: 'auth', token: localStorage.getItem('token') || '' }))
+    }
+    socket.onmessage = ({ data }) => {
+      if (currentSession !== session) return
+      let update
+      try {
+        update = JSON.parse(data)
+      } catch {
+        onFailure('无法读取语音识别结果，可以继续打字。')
+        return
+      }
+      switch (update.type) {
+        case 'ready':
+          clearTimeout(session.connectionTimeout)
+          resolve()
+          break
+        case 'partial':
+          liveTranscript.value = update.text
+          break
+        case 'final':
+          finishTranscript(session, update)
+          break
+        case 'error':
+          if (update.unauthorized) handleUnauthorized()
+          onFailure(update.message || '语音转写暂不可用，可以继续打字。')
+          break
+      }
+    }
+    socket.onerror = () => onFailure('语音连接失败，可以继续打字。')
+    socket.onclose = () => onFailure('语音连接已断开，可以继续打字。')
+    session.cancelConnection = () => reject(new Error('Recording cancelled'))
+  })
 }
 
 function stopRecording() {
@@ -203,47 +255,48 @@ function stopRecording() {
   state.value = 'stopping'
   clearInterval(session.timer)
   session.node.port.postMessage('finish')
-  session.stopTimeout = window.setTimeout(() => failSession(session, '录音未能读取，请重录或直接输入。'), 2000)
+  session.stopTimeout = window.setTimeout(() => failSession(session, '录音未能读取，可以继续打字。'), 2000)
 }
 
-async function transcribe(session, data) {
+function sendCapture(session, { pcm, finished }) {
   if (currentSession !== session) return
-  releaseMicrophone(session)
-  if (data.length === 0) {
-    failSession(session, '录音为空，请重录或直接输入。')
+  const socket = session.socket
+  if (socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > 65536) {
+    failSession(session, '网络无法继续传送录音，可以继续打字。')
     return
   }
-  state.value = 'transcribing'
-  const timeout = window.setTimeout(() => {
-    failSession(session, '语音识别超时，请重录或直接输入。')
-  }, 35000)
-  try {
-    const result = await voiceRequest('transcribe', session.controller.signal, encodeWav(data))
-    if (currentSession !== session) return
-    emit('transcript', result)
-    if (currentSession !== session) return
-    message.value = `已填入 ${(result.durationMs / 1000).toFixed(1)} 秒录音的转写，可编辑后提交。`
-    speechRate.value = estimateSpeechRate(result)
-    currentSession = null
-    state.value = 'idle'
-  } catch (error) {
-    if (error.name !== 'AbortError') {
-      const reply = error instanceof TypeError || error instanceof SyntaxError
-        ? '语音转写暂不可用，请重录或直接输入。'
-        : error.message
-      failSession(session, reply)
-    }
-  } finally {
-    clearTimeout(timeout)
+  if (pcm) socket.send(pcm)
+  if (finished) {
+    releaseMicrophone(session)
+    state.value = 'transcribing'
+    socket.send(JSON.stringify({ type: 'finish' }))
+    session.stopTimeout = window.setTimeout(() => failSession(session, '语音识别超时，可以继续打字。'), 15000)
   }
+}
+
+function finishTranscript(session, { text, durationMs }) {
+  if (currentSession !== session) return
+  cancelRecording()
+  emit('transcript', { text, durationMs })
+  message.value = `已填入 ${(durationMs / 1000).toFixed(1)} 秒录音的转写，可编辑后提交。`
+  speechRate.value = estimateSpeechRate({ text, durationMs })
 }
 
 function cancelRecording() {
   const session = currentSession
   if (!session) return
   currentSession = null
-  session.controller.abort()
+  clearTimeout(session.connectionTimeout)
+  session.cancelConnection?.()
+  if (session.socket) {
+    session.socket.onopen = null
+    session.socket.onmessage = null
+    session.socket.onerror = null
+    session.socket.onclose = null
+    session.socket.close()
+  }
   releaseMicrophone(session)
+  liveTranscript.value = ''
   state.value = 'idle'
 }
 
@@ -267,7 +320,9 @@ function releaseMicrophone(session) {
 
 function failSession(session, text) {
   if (currentSession !== session) return
+  const partial = liveTranscript.value
   cancelRecording()
+  liveTranscript.value = partial
   showFailure(text)
 }
 
@@ -286,27 +341,6 @@ function estimateSpeechRate({ text, durationMs }) {
   if (hanCount) rates.push(`中文 ${Math.round(hanCount / minutes)} 字/分钟`)
   if (wordCount) rates.push(`${hanCount ? '其他文字 ' : ''}${Math.round(wordCount / minutes)} 词/分钟`)
   return rates.join(' · ')
-}
-
-function encodeWav({ samples, length }) {
-  const dataSize = length * 2
-  const bytes = new ArrayBuffer(44 + dataSize)
-  const header = new DataView(bytes)
-  header.setUint32(0, 0x52494646) // RIFF
-  header.setUint32(4, 36 + dataSize, true)
-  header.setUint32(8, 0x57415645) // WAVE
-  header.setUint32(12, 0x666d7420) // fmt
-  header.setUint32(16, 16, true)
-  header.setUint16(20, 1, true) // PCM
-  header.setUint16(22, 1, true) // Mono
-  header.setUint32(24, SAMPLE_RATE, true)
-  header.setUint32(28, SAMPLE_RATE * 2, true)
-  header.setUint16(32, 2, true)
-  header.setUint16(34, 16, true)
-  header.setUint32(36, 0x64617461) // data
-  header.setUint32(40, dataSize, true)
-  for (let i = 0; i < length; i++) header.setInt16(44 + i * 2, samples[i], true)
-  return bytes
 }
 
 function updateVoices() {
@@ -361,6 +395,17 @@ function stopReading() {
   color: var(--el-text-color-secondary, #646b78);
   font-size: 12px;
   line-height: 1.5;
+}
+
+.voice-preview {
+  margin-top: 8px;
+  padding: 8px 10px;
+  max-height: 120px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border-radius: 8px;
+  background: var(--color-primary-light);
+  color: var(--color-text);
 }
 
 .voice-message.is-error {
